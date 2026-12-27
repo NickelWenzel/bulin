@@ -1,6 +1,11 @@
 //! The uniforms editor: the user's uniforms and the clock behind `time`.
 
+mod candidate;
+mod circle;
 mod clock;
+mod editor;
+mod picker;
+mod sphere;
 mod uniform;
 
 use iced::keyboard::{self, key};
@@ -8,10 +13,10 @@ use iced::widget::{self, button, column, operation, row, space, text};
 use iced::{Element, Fill, Subscription, Task};
 
 use crate::action::Action;
-use crate::control::trackball;
-use crate::core::rotation::Rotation;
-use crate::core::uniform::{Error, Type, join, split};
-use crate::core::{Clock, Uniforms, color};
+use crate::core::uniform::{Error, Type};
+use crate::core::{Clock, Uniforms};
+
+use editor::Editor;
 
 /// The height of a uniform's row and its controls.
 const ROW_HEIGHT: f32 = 24.0;
@@ -32,7 +37,7 @@ pub enum Message {
     CancelTyping,
     /// Closes the open popover.
     Close,
-    Candidate(uniform::CandidateMessage),
+    Candidate(candidate::Message),
     Add,
     Remove(String),
     AddTime,
@@ -51,12 +56,12 @@ pub enum Instruction {
 pub struct State {
     uniforms: Uniforms,
     clock: Option<clock::State>,
-    candidate: uniform::Candidate,
+    candidate: candidate::State,
     /// Whether the candidate's name can be added to the uniforms as they are now.
     candidate_check: Result<(), Error>,
     typing: Option<Typing>,
     /// The uniform whose popover is open, and its editor's state. Only one is open at a time.
-    editor: Option<(String, uniform::Editor)>,
+    editor: Option<(String, Editor)>,
 }
 
 /// A component whose value is being typed as text.
@@ -68,7 +73,7 @@ pub struct Typing {
 
 impl State {
     pub fn new(uniforms: Uniforms, clock: Option<Clock>) -> Self {
-        let candidate = uniform::Candidate::new();
+        let candidate = candidate::State::new();
         Self {
             candidate_check: uniforms.check(candidate.name()),
             uniforms,
@@ -96,35 +101,8 @@ impl State {
                 if !self.uniforms.set(&name, value) {
                     return Action::none();
                 }
-                match &mut self.editor {
-                    Some((
-                        open,
-                        uniform::Editor::Color {
-                            hue,
-                            saturation,
-                            hex_text,
-                        },
-                    )) if *open == name => {
-                        follow(value, hue, saturation);
-                        *hex_text = None;
-                    }
-                    // A zero vector has no angle to give, so the chosen one stays.
-                    Some((open, uniform::Editor::Circle { angle })) if *open == name => {
-                        if let Type::VecFloat2((x, y)) = value
-                            && (x, y) != (0.0, 0.0)
-                        {
-                            *angle = y.atan2(x);
-                        }
-                    }
-                    // A zero vector has no direction to give, so the chosen one stays.
-                    Some((open, uniform::Editor::Sphere { rotation })) if *open == name => {
-                        if let Type::VecFloat3(vector) = value
-                            && let Some((_, direction)) = split(vector)
-                        {
-                            *rotation = Rotation::toward(direction, rotation.angles().1);
-                        }
-                    }
-                    _ => {}
+                if let Some((_, editor)) = self.editor.as_mut().filter(|(open, _)| *open == name) {
+                    editor.follow(value);
                 }
                 Action::instruction(Instruction::Edited)
             }
@@ -163,219 +141,29 @@ impl State {
                 else {
                     return Action::none();
                 };
-                match uniform.value {
-                    Type::VecFloat2((x, y)) => {
-                        let angle = if (x, y) == (0.0, 0.0) {
-                            0.0
-                        } else {
-                            y.atan2(x)
-                        };
-                        self.editor = Some((name, uniform::Editor::Circle { angle }));
-                    }
-                    Type::Col3(_) | Type::Col4(_) => {
-                        let ([r, g, b, _], _) = uniform.value.components();
-                        let hsv = color::Hsv::from_rgb((r as f32, g as f32, b as f32));
-                        self.editor = Some((
-                            name,
-                            uniform::Editor::Color {
-                                hue: hsv.hue,
-                                saturation: hsv.saturation,
-                                hex_text: None,
-                            },
-                        ));
-                    }
-                    Type::VecFloat3(vector) => {
-                        let rotation = split(vector)
-                            .map_or(Rotation::IDENTITY, |(_, direction)| {
-                                Rotation::toward(direction, 0.0)
-                            });
-                        self.editor = Some((name, uniform::Editor::Sphere { rotation }));
-                    }
-                    _ => {}
+                if let Some(editor) = Editor::open(uniform.value) {
+                    self.editor = Some((name, editor));
                 }
                 Action::none()
             }
             Message::Uniform {
                 name,
-                message:
-                    message @ (uniform::Message::Circle(_)
-                    | uniform::Message::Radius(_)
-                    | uniform::Message::Angle(_)),
+                message: uniform::Message::Editor(message),
             } => {
                 self.typing = None;
-                let Some((_, uniform::Editor::Circle { angle })) =
-                    self.editor.as_mut().filter(|(open, _)| *open == name)
+                let Some((_, editor)) = self.editor.as_mut().filter(|(open, _)| *open == name)
                 else {
                     return Action::none();
                 };
-                let Some(Type::VecFloat2((x, y))) = self
-                    .uniforms
-                    .iter()
-                    .find(|uniform| uniform.name() == name)
-                    .map(|uniform| uniform.value)
+                let Some(uniform) = self.uniforms.iter().find(|uniform| uniform.name() == name)
                 else {
                     return Action::none();
                 };
-
-                // The value always joins the length to the kept angle, so neither one is lost
-                // when the other changes.
-                let radius = match message {
-                    // The marker stays on the rim, so dragging it only ever turns the value.
-                    uniform::Message::Circle(point) => {
-                        let (towards_x, towards_y) = (point.x * 2.0 - 1.0, point.y * 2.0 - 1.0);
-                        if (towards_x, towards_y) != (0.0, 0.0) {
-                            *angle = towards_y.atan2(towards_x);
-                        }
-                        x.hypot(y)
-                    }
-                    uniform::Message::Radius(new) => new.clamp(0.0, f32::MAX),
-                    uniform::Message::Angle(degrees) => {
-                        *angle = degrees.to_radians();
-                        x.hypot(y)
-                    }
-                    _ => x.hypot(y),
-                };
-                let value = Type::VecFloat2((radius * angle.cos(), radius * angle.sin()));
-                if self.uniforms.set(&name, value) {
-                    Action::instruction(Instruction::Edited)
-                } else {
-                    Action::none()
-                }
-            }
-            Message::Uniform {
-                name,
-                message:
-                    message @ (uniform::Message::Sv(_)
-                    | uniform::Message::Hue(_)
-                    | uniform::Message::Alpha(_)
-                    | uniform::Message::HexChanged(_)
-                    | uniform::Message::HexSubmitted),
-            } => {
-                self.typing = None;
-                let Some((
-                    _,
-                    uniform::Editor::Color {
-                        hue,
-                        saturation,
-                        hex_text,
-                    },
-                )) = self.editor.as_mut().filter(|(open, _)| *open == name)
-                else {
-                    return Action::none();
-                };
-                let Some(value) = self
-                    .uniforms
-                    .iter()
-                    .find(|uniform| uniform.name() == name)
-                    .map(|uniform| uniform.value)
-                else {
-                    return Action::none();
-                };
-                let ([r, g, b, _], _) = value.components();
-                let rgb = (r as f32, g as f32, b as f32);
-
-                // Each path keeps the value's variant, so a `Col3` never gains an alpha.
-                let changed = match message {
-                    uniform::Message::Sv(point) => {
-                        *saturation = point.x;
-                        *hex_text = None;
-                        let hsv = color::Hsv {
-                            hue: *hue,
-                            saturation: point.x,
-                            value: point.y,
-                        };
-                        with_color(value, hsv.to_rgb(), None)
-                    }
-                    uniform::Message::Hue(new) => {
-                        *hue = new;
-                        *hex_text = None;
-                        let hsv = color::Hsv {
-                            hue: new,
-                            saturation: *saturation,
-                            value: color::Hsv::from_rgb(rgb).value,
-                        };
-                        with_color(value, hsv.to_rgb(), None)
-                    }
-                    uniform::Message::Alpha(alpha) => {
-                        *hex_text = None;
-                        value.with_component(3, alpha.into())
-                    }
-                    uniform::Message::HexChanged(text) => {
-                        *hex_text = Some(text);
-                        None
-                    }
-                    uniform::Message::HexSubmitted => {
-                        let changed = hex_text
-                            .as_deref()
-                            .and_then(color::parse_hex)
-                            .and_then(|(rgb, alpha)| with_color(value, rgb, alpha));
-                        // A refused code stays for the user to correct.
-                        if let Some(changed) = changed {
-                            follow(changed, hue, saturation);
-                            *hex_text = None;
-                        }
-                        changed
-                    }
-                    _ => None,
-                };
-                match changed {
+                match editor.update(message, uniform.value) {
                     Some(changed) if self.uniforms.set(&name, changed) => {
                         Action::instruction(Instruction::Edited)
                     }
-                    _ => Action::none(),
-                }
-            }
-            Message::Uniform {
-                name,
-                message:
-                    message @ (uniform::Message::Turn(_)
-                    | uniform::Message::Polar(_)
-                    | uniform::Message::Azimuth(_)
-                    | uniform::Message::Length(_)),
-            } => {
-                self.typing = None;
-                let Some((_, uniform::Editor::Sphere { rotation })) =
-                    self.editor.as_mut().filter(|(open, _)| *open == name)
-                else {
-                    return Action::none();
-                };
-                let Some(Type::VecFloat3(vector)) = self
-                    .uniforms
-                    .iter()
-                    .find(|uniform| uniform.name() == name)
-                    .map(|uniform| uniform.value)
-                else {
-                    return Action::none();
-                };
-                let length = split(vector).map_or(0.0, |(length, _)| length);
-
-                // The value always joins the length to the kept rotation's direction, so
-                // neither one is lost when the other changes.
-                let (polar, azimuth) = rotation.angles();
-                let length = match message {
-                    uniform::Message::Turn(drag) => {
-                        *rotation = rotation.then(trackball::turn(drag));
-                        length
-                    }
-                    uniform::Message::Polar(degrees) => {
-                        *rotation = Rotation::spherical(degrees.to_radians(), azimuth);
-                        length
-                    }
-                    uniform::Message::Azimuth(degrees) => {
-                        *rotation = Rotation::spherical(polar, degrees.to_radians());
-                        length
-                    }
-                    uniform::Message::Length(new) => new.clamp(0.0, f32::MAX),
-                    _ => length,
-                };
-                let direction = rotation.apply((0.0, 0.0, 1.0));
-                if self
-                    .uniforms
-                    .set(&name, Type::VecFloat3(join(length, direction)))
-                {
-                    Action::instruction(Instruction::Edited)
-                } else {
-                    Action::none()
+                    Some(_) | None => Action::none(),
                 }
             }
             Message::TypingChanged(text) => {
@@ -553,32 +341,6 @@ impl Typing {
     }
 }
 
-/// `value`, a color, with its channels set to `rgb`, and its alpha too when there is one, or
-/// `None` when it can't hold them, as a `Col3` can't hold an alpha.
-fn with_color(value: Type, (r, g, b): (f32, f32, f32), alpha: Option<f32>) -> Option<Type> {
-    let value = value
-        .with_component(0, r.into())?
-        .with_component(1, g.into())?
-        .with_component(2, b.into())?;
-    match alpha {
-        Some(alpha) => value.with_component(3, alpha.into()),
-        None => Some(value),
-    }
-}
-
-/// Takes `hue` and `saturation` from the color `value`, unless it has none to give: black keeps
-/// both, and a grey keeps the hue.
-fn follow(value: Type, hue: &mut f32, saturation: &mut f32) {
-    let ([r, g, b, _], _) = value.components();
-    let hsv = color::Hsv::from_rgb((r as f32, g as f32, b as f32));
-    if hsv.value > 0.0 {
-        if hsv.saturation > 0.0 {
-            *hue = hsv.hue;
-        }
-        *saturation = hsv.saturation;
-    }
-}
-
 /// Messages the App's tests send, since the modules they come from are private.
 #[cfg(test)]
 impl Message {
@@ -594,10 +356,11 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::rotation::Rotation;
 
     fn name(state: &mut State, name: &str) -> Option<Instruction> {
         state
-            .update(Message::Candidate(uniform::CandidateMessage::NameChanged(
+            .update(Message::Candidate(candidate::Message::NameChanged(
                 name.to_owned(),
             )))
             .instruction
@@ -807,6 +570,30 @@ mod tests {
         }
     }
 
+    /// A message of the circle open for `offset`.
+    fn circle(message: circle::Message) -> Message {
+        uniform(
+            "offset",
+            uniform::Message::Editor(editor::Message::Circle(message)),
+        )
+    }
+
+    /// A message of the color picker open for `tint`.
+    fn picker(message: picker::Message) -> Message {
+        uniform(
+            "tint",
+            uniform::Message::Editor(editor::Message::Picker(message)),
+        )
+    }
+
+    /// A message of the sphere open for `normal`.
+    fn sphere(message: sphere::Message) -> Message {
+        uniform(
+            "normal",
+            uniform::Message::Editor(editor::Message::Sphere(message)),
+        )
+    }
+
     /// A state with the uniforms `names`, each the vec2 `value`.
     fn vec2s(names: &[&str], value: (f32, f32)) -> State {
         let mut uniforms = Uniforms::default();
@@ -821,15 +608,11 @@ mod tests {
         let mut state = vec2s(&["offset"], (0.5, 0.5));
 
         let _ = state.update(uniform("offset", uniform::Message::Open));
-        assert_eq!(
-            state.editor,
-            Some((
-                "offset".to_owned(),
-                uniform::Editor::Circle {
-                    angle: std::f32::consts::FRAC_PI_4
-                }
-            ))
-        );
+        let Some((open, Editor::Circle(circle))) = &state.editor else {
+            panic!("no circle is open");
+        };
+        assert_eq!(open, "offset");
+        assert_eq!(circle.angle(), std::f32::consts::FRAC_PI_4);
 
         let _ = state.update(Message::Close);
         assert!(state.editor.is_none());
@@ -863,10 +646,7 @@ mod tests {
         let _ = state.update(uniform("offset", uniform::Message::Open));
 
         let instruction = state
-            .update(uniform(
-                "offset",
-                uniform::Message::Circle(iced::Point::new(0.5, 0.1)),
-            ))
+            .update(circle(circle::Message::Toward(iced::Point::new(0.5, 0.1))))
             .instruction;
 
         assert!(matches!(instruction, Some(Instruction::Edited)));
@@ -881,7 +661,7 @@ mod tests {
         let mut state = vec2s(&["offset"], (2.0, 0.0));
         let _ = state.update(uniform("offset", uniform::Message::Open));
 
-        let _ = state.update(uniform("offset", uniform::Message::Angle(90.0)));
+        let _ = state.update(circle(circle::Message::Angle(90.0)));
 
         let Type::VecFloat2((x, y)) = value(&state) else {
             panic!("not a vec2");
@@ -894,9 +674,9 @@ mod tests {
         let mut state = vec2s(&["offset"], (0.0, 3.0));
         let _ = state.update(uniform("offset", uniform::Message::Open));
 
-        let _ = state.update(uniform("offset", uniform::Message::Radius(0.0)));
+        let _ = state.update(circle(circle::Message::Radius(0.0)));
         assert_eq!(value(&state), Type::VecFloat2((0.0, 0.0)));
-        let _ = state.update(uniform("offset", uniform::Message::Radius(2.0)));
+        let _ = state.update(circle(circle::Message::Radius(2.0)));
 
         let Type::VecFloat2((x, y)) = value(&state) else {
             panic!("not a vec2");
@@ -913,11 +693,15 @@ mod tests {
         state
     }
 
+    fn open_picker(state: &State) -> &picker::State {
+        let Some((_, Editor::Picker(picker))) = &state.editor else {
+            panic!("no color picker is open");
+        };
+        picker
+    }
+
     fn hue(state: &State) -> f32 {
-        match state.editor {
-            Some((_, uniform::Editor::Color { hue, .. })) => hue,
-            _ => panic!("no color picker is open"),
-        }
+        open_picker(state).hue()
     }
 
     #[test]
@@ -932,17 +716,11 @@ mod tests {
         let mut state = picking(Type::Col3((0.0, 0.0, 1.0)));
         let blue = hue(&state);
 
-        let _ = state.update(uniform(
-            "tint",
-            uniform::Message::Sv(iced::Point::new(1.0, 0.0)),
-        ));
+        let _ = state.update(picker(picker::Message::Sv(iced::Point::new(1.0, 0.0))));
         assert_eq!(value(&state), Type::Col3((0.0, 0.0, 0.0)));
         assert_eq!(hue(&state), blue);
 
-        let _ = state.update(uniform(
-            "tint",
-            uniform::Message::Sv(iced::Point::new(1.0, 1.0)),
-        ));
+        let _ = state.update(picker(picker::Message::Sv(iced::Point::new(1.0, 1.0))));
         assert_eq!(value(&state), Type::Col3((0.0, 0.0, 1.0)));
     }
 
@@ -960,20 +738,14 @@ mod tests {
     fn submitting_a_hex_code_sets_the_color() {
         let mut state = picking(Type::Col4((0.0, 0.0, 0.0, 0.25)));
 
-        let _ = state.update(uniform(
-            "tint",
-            uniform::Message::HexChanged("#ff0000".to_owned()),
-        ));
+        let _ = state.update(picker(picker::Message::HexChanged("#ff0000".to_owned())));
         let instruction = state
-            .update(uniform("tint", uniform::Message::HexSubmitted))
+            .update(picker(picker::Message::HexSubmitted))
             .instruction;
 
         assert!(matches!(instruction, Some(Instruction::Edited)));
         assert_eq!(value(&state), Type::Col4((1.0, 0.0, 0.0, 0.25)));
-        assert!(matches!(
-            state.editor,
-            Some((_, uniform::Editor::Color { hex_text: None, .. }))
-        ));
+        assert_eq!(open_picker(&state).hex_text(), None);
     }
 
     #[test]
@@ -984,24 +756,15 @@ mod tests {
             (Type::Col4((0.5, 0.5, 0.5, 0.5)), "red"),
         ] {
             let mut state = picking(start);
-            let _ = state.update(uniform(
-                "tint",
-                uniform::Message::HexChanged(code.to_owned()),
-            ));
+            let _ = state.update(picker(picker::Message::HexChanged(code.to_owned())));
 
             let instruction = state
-                .update(uniform("tint", uniform::Message::HexSubmitted))
+                .update(picker(picker::Message::HexSubmitted))
                 .instruction;
 
             assert!(instruction.is_none(), "{code}");
             assert_eq!(value(&state), start, "{code}");
-            assert!(
-                matches!(
-                    &state.editor,
-                    Some((_, uniform::Editor::Color { hex_text: Some(text), .. })) if text == code
-                ),
-                "{code}"
-            );
+            assert_eq!(open_picker(&state).hex_text(), Some(code));
         }
     }
 
@@ -1010,16 +773,16 @@ mod tests {
         let mut state = picking(Type::Col3((0.2, 0.4, 0.6)));
 
         for message in [
-            uniform::Message::Sv(iced::Point::new(0.5, 0.5)),
-            uniform::Message::Hue(0.25),
-            uniform::Message::Alpha(0.5),
-            uniform::Message::HexChanged("#ff000080".to_owned()),
-            uniform::Message::HexSubmitted,
-            uniform::Message::HexChanged("#00ff00".to_owned()),
-            uniform::Message::HexSubmitted,
-            uniform::Message::Set(Type::Col3((0.1, 0.2, 0.3))),
+            picker(picker::Message::Sv(iced::Point::new(0.5, 0.5))),
+            picker(picker::Message::Hue(0.25)),
+            picker(picker::Message::Alpha(0.5)),
+            picker(picker::Message::HexChanged("#ff000080".to_owned())),
+            picker(picker::Message::HexSubmitted),
+            picker(picker::Message::HexChanged("#00ff00".to_owned())),
+            picker(picker::Message::HexSubmitted),
+            set("tint", Type::Col3((0.1, 0.2, 0.3))),
         ] {
-            let _ = state.update(uniform("tint", message));
+            let _ = state.update(message);
 
             assert!(matches!(value(&state), Type::Col3(_)));
         }
@@ -1033,6 +796,13 @@ mod tests {
         let mut state = State::new(uniforms, None);
         let _ = state.update(uniform("normal", uniform::Message::Open));
         state
+    }
+
+    fn open_sphere(state: &State) -> &sphere::State {
+        let Some((_, Editor::Sphere(sphere))) = &state.editor else {
+            panic!("no sphere is open");
+        };
+        sphere
     }
 
     fn assert_near(state: &State, expected: (f32, f32, f32)) {
@@ -1051,12 +821,7 @@ mod tests {
     fn opening_a_zero_vec3_points_it_to_the_front() {
         let state = pointing((0.0, 0.0, 0.0));
 
-        assert_eq!(
-            state.editor.unwrap().1,
-            uniform::Editor::Sphere {
-                rotation: Rotation::IDENTITY
-            }
-        );
+        assert_eq!(open_sphere(&state).rotation(), Rotation::IDENTITY);
     }
 
     #[test]
@@ -1064,10 +829,10 @@ mod tests {
         let mut state = pointing((0.0, 0.0, 2.0));
 
         let instruction = state
-            .update(uniform(
-                "normal",
-                uniform::Message::Turn(iced::Vector::new(std::f32::consts::FRAC_PI_2, 0.0)),
-            ))
+            .update(sphere(sphere::Message::Turn(iced::Vector::new(
+                std::f32::consts::FRAC_PI_2,
+                0.0,
+            ))))
             .instruction;
 
         assert!(matches!(instruction, Some(Instruction::Edited)));
@@ -1078,11 +843,11 @@ mod tests {
     fn a_zero_length_keeps_the_chosen_direction() {
         let mut state = pointing((0.0, 0.0, 2.0));
 
-        let _ = state.update(uniform("normal", uniform::Message::Length(0.0)));
+        let _ = state.update(sphere(sphere::Message::Length(0.0)));
         assert_eq!(value(&state), Type::VecFloat3((0.0, 0.0, 0.0)));
-        let _ = state.update(uniform("normal", uniform::Message::Polar(90.0)));
-        let _ = state.update(uniform("normal", uniform::Message::Azimuth(90.0)));
-        let _ = state.update(uniform("normal", uniform::Message::Length(2.0)));
+        let _ = state.update(sphere(sphere::Message::Polar(90.0)));
+        let _ = state.update(sphere(sphere::Message::Azimuth(90.0)));
+        let _ = state.update(sphere(sphere::Message::Length(2.0)));
 
         assert_near(&state, (0.0, 2.0, 0.0));
     }
@@ -1091,8 +856,8 @@ mod tests {
     fn the_azimuth_survives_a_pole() {
         let mut state = pointing((1.0, 1.0, 0.0));
 
-        let _ = state.update(uniform("normal", uniform::Message::Polar(0.0)));
-        let _ = state.update(uniform("normal", uniform::Message::Polar(90.0)));
+        let _ = state.update(sphere(sphere::Message::Polar(0.0)));
+        let _ = state.update(sphere(sphere::Message::Polar(90.0)));
 
         let length = 2.0_f32.sqrt();
         assert_near(
@@ -1108,10 +873,132 @@ mod tests {
         let _ = state.update(set("normal", Type::VecFloat3((0.0, -2.0, 0.0))));
         let _ = state.update(set("normal", Type::VecFloat3((0.0, 0.0, 0.0))));
 
-        let Some((_, uniform::Editor::Sphere { rotation })) = state.editor else {
-            panic!("no sphere");
-        };
-        let (x, y, z) = rotation.apply((0.0, 0.0, 1.0));
+        let (x, y, z) = open_sphere(&state).rotation().apply((0.0, 0.0, 1.0));
         assert!(x.abs() < 1e-5 && (y + 1.0).abs() < 1e-5 && z.abs() < 1e-5);
+    }
+
+    #[test]
+    fn setting_a_vec2_follows_its_angle_unless_it_is_zero() {
+        let mut state = vec2s(&["offset"], (1.0, 0.0));
+        let _ = state.update(uniform("offset", uniform::Message::Open));
+
+        let _ = state.update(set("offset", Type::VecFloat2((0.0, 2.0))));
+        let _ = state.update(set("offset", Type::VecFloat2((0.0, 0.0))));
+
+        let Some((_, Editor::Circle(circle))) = &state.editor else {
+            panic!("no circle is open");
+        };
+        assert_eq!(circle.angle(), std::f32::consts::FRAC_PI_2);
+    }
+
+    #[test]
+    fn setting_a_vec3_drops_the_sphere_s_twist_and_keeps_its_azimuth() {
+        let mut state = pointing((0.0, 0.0, 1.0));
+        for drag in [iced::Vector::new(0.5, 0.0), iced::Vector::new(0.0, 0.5)] {
+            let _ = state.update(sphere(sphere::Message::Turn(drag)));
+        }
+        let azimuth = open_sphere(&state).rotation().angles().1;
+
+        // The pole has no azimuth of its own, so it shows the kept one.
+        let _ = state.update(set("normal", Type::VecFloat3((0.0, 0.0, 1.0))));
+
+        assert_eq!(
+            open_sphere(&state).rotation(),
+            Rotation::toward((0.0, 0.0, 1.0), azimuth)
+        );
+    }
+
+    #[test]
+    fn a_new_length_keeps_the_open_sphere_s_twist() {
+        let mut state = pointing((0.0, 0.0, 1.0));
+        for drag in [iced::Vector::new(0.5, 0.0), iced::Vector::new(0.0, 0.5)] {
+            let _ = state.update(sphere(sphere::Message::Turn(drag)));
+        }
+        let rotation = open_sphere(&state).rotation();
+
+        let instruction = state
+            .update(sphere(sphere::Message::Length(3.0)))
+            .instruction;
+
+        assert!(matches!(instruction, Some(Instruction::Edited)));
+        assert_eq!(open_sphere(&state).rotation(), rotation);
+    }
+
+    #[test]
+    fn a_field_in_the_popover_edits_the_value() {
+        let mut state = picking(Type::Col3((0.0, 0.0, 1.0)));
+        let green = Type::Col3((0.0, 1.0, 0.0));
+
+        let instruction = state
+            .update(picker(picker::Message::Set(green)))
+            .instruction;
+        assert!(matches!(instruction, Some(Instruction::Edited)));
+        assert_eq!(value(&state), green);
+
+        let instruction = state
+            .update(picker(picker::Message::Set(green)))
+            .instruction;
+        assert!(instruction.is_none());
+    }
+
+    #[test]
+    fn an_editor_message_for_a_closed_popover_does_nothing() {
+        let mut state = vec2s(&["offset", "center"], (1.0, 0.0));
+        let turn = || circle(circle::Message::Angle(90.0));
+
+        assert!(state.update(turn()).instruction.is_none());
+        assert!(state.editor.is_none());
+
+        let _ = state.update(uniform("center", uniform::Message::Open));
+        let open = state.editor.clone();
+        assert!(state.update(turn()).instruction.is_none());
+        assert_eq!(state.editor, open);
+
+        for uniform in state.uniforms().iter() {
+            assert_eq!(uniform.value, Type::VecFloat2((1.0, 0.0)));
+        }
+    }
+
+    #[test]
+    fn opening_a_uniform_without_an_editor_keeps_the_open_one() {
+        let mut uniforms = Uniforms::default();
+        uniforms.add("offset", Type::VecFloat2((1.0, 0.0))).unwrap();
+        uniforms.add("radius", Type::Float(0.5)).unwrap();
+        let mut state = State::new(uniforms, None);
+        let _ = state.update(uniform("offset", uniform::Message::Open));
+
+        let _ = state.update(uniform("radius", uniform::Message::Open));
+
+        assert_eq!(state.editor.unwrap().0, "offset");
+    }
+
+    #[test]
+    fn messages_end_typing_except_the_text_s_own_and_the_clock_s() {
+        for message in [
+            set("offset", Type::VecFloat2((0.0, 1.0))),
+            set("offset", Type::VecFloat2((1.0, 0.0))),
+            uniform("offset", uniform::Message::Open),
+            circle(circle::Message::Angle(90.0)),
+            Message::CancelTyping,
+            Message::Close,
+            Message::Candidate(candidate::Message::NameChanged("a".to_owned())),
+            Message::Add,
+            Message::Remove("missing".to_owned()),
+            Message::AddTime,
+            Message::RemoveTime,
+        ] {
+            let mut state = typing("offset", Type::VecFloat2((1.0, 0.0)), 0, "2");
+            let _ = state.update(message.clone());
+            assert!(state.typing.is_none(), "{message:?}");
+        }
+        for message in [
+            Message::TypingChanged("3".to_owned()),
+            Message::Clock(clock::Message::Toggle),
+            uniform("missing", uniform::Message::StartTyping(0)),
+        ] {
+            let mut state = typing("offset", Type::VecFloat2((1.0, 0.0)), 0, "2");
+            let _ = state.update(message.clone());
+            assert!(state.typing.is_some(), "{message:?}");
+        }
     }
 }
