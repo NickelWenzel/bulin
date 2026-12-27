@@ -658,24 +658,18 @@ impl Application {
                 self.is_loading = false;
 
                 let settings = match result {
-                    Ok(json) => core::folder::Settings::from_json(&json).map_err(|error| {
-                        format!(
-                            "{} can't be read ({error}), so bulin keeps it as it is.",
-                            core::folder::SETTINGS
-                        )
-                    }),
-                    Err(folder::Error::Missing) => Ok(core::folder::Settings::default()),
-                    Err(error) => {
-                        self.notice = Some(format!(
-                            "Could not read {}: {error}",
-                            core::folder::SETTINGS
-                        ));
-                        Ok(core::folder::Settings::default())
+                    Ok(json) => {
+                        core::folder::Settings::from_json(&json).map_err(|error| error.to_string())
                     }
+                    Err(folder::Error::Missing) => Ok(core::folder::Settings::default()),
+                    Err(error) => Err(error.to_string()),
                 };
                 let locked = settings.is_err();
-                let settings = settings.unwrap_or_else(|notice| {
-                    self.notice = Some(notice);
+                let settings = settings.unwrap_or_else(|error| {
+                    self.notice = Some(format!(
+                        "{} can't be read ({error}), so bulin keeps it as it is.",
+                        core::folder::SETTINGS
+                    ));
                     core::folder::Settings::default()
                 });
 
@@ -2226,6 +2220,24 @@ mod tests {
 
         driver.update(Message::CloseRequested);
         assert!(driver.exits());
+    }
+
+    #[test]
+    fn unreadable_folder_settings_stay_as_they_are() {
+        let dir = folder();
+        let settings = dir.path().join(SETTINGS);
+        let unreadable = b"\xff\xfe not UTF-8";
+        fs::write(&settings, unreadable).unwrap();
+        let mut driver = Driver::new();
+
+        driver.enter(&dir);
+        driver.update(Message::CloseRequested);
+        driver.pump();
+
+        assert!(driver.exits());
+        assert_eq!(fs::read(&settings).unwrap(), unreadable);
+        let notice = driver.app.notice.as_deref().unwrap();
+        assert!(notice.contains("bulin keeps it as it is"), "{notice}");
     }
 
     #[test]
