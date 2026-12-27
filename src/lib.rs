@@ -10,6 +10,7 @@ mod file;
 mod folder;
 mod layout;
 mod menu;
+mod project;
 mod prompt;
 mod settings;
 mod uniforms;

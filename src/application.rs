@@ -12,7 +12,9 @@ use iced::{Function, Task, keyboard};
 use matcha_iced::lsp;
 
 use crate::prompt::{Answer, Prompt};
-use crate::{analyzer, core, document, file, folder, layout, menu, settings, uniforms, viewer};
+use crate::{
+    analyzer, core, document, file, folder, layout, menu, project, settings, uniforms, viewer,
+};
 use transition::Drain;
 
 /// matcha's default id for the editor, which takes focus back when a modal closes.
@@ -35,7 +37,8 @@ pub struct Application {
     draining: Option<Drain>,
     /// Counts folder openings, numbering each so results meant for an earlier one are dropped.
     sessions: u64,
-    is_loading: bool,
+    /// Whether the settings of a folder to open are being read.
+    opening_folder: bool,
     modal: Option<Modal>,
     settings: core::Settings,
     /// Whether the settings are being written.
@@ -57,13 +60,7 @@ enum Modal {
 
 /// What the editor works on: a project, or a folder of files.
 pub enum Mode {
-    /// A project, saved in `file` once it has one. `text` is its shader as last loaded or saved,
-    /// and `dirty` says its uniforms or clock were edited since.
-    Project {
-        file: Option<file::Name>,
-        dirty: bool,
-        text: String,
-    },
+    Project(project::State),
     Folder(Box<folder::State>),
 }
 
@@ -74,6 +71,7 @@ pub enum Message {
     Save,
     Uniforms(uniforms::Message),
     Layout(layout::Message),
+    Project(project::Message),
     Folder(folder::Message),
     Opener(folder::opener::Message),
     Prompt(Answer),
@@ -87,8 +85,6 @@ pub enum Message {
         handle: folder::Handle,
         result: Result<String, folder::Error>,
     },
-    /// Where the project was saved, with the shader and uniforms saved there.
-    ProjectSaved(Result<(file::Name, String, core::Uniforms), file::Error>),
     /// The user asked to close the window.
     CloseRequested,
     /// An event of the analyzer's server with this generation.
@@ -144,16 +140,12 @@ impl Application {
             uniforms,
             viewer,
             layout: layout::State::new(),
-            mode: Mode::Project {
-                file: None,
-                dirty: false,
-                text: project.shader,
-            },
+            mode: Mode::Project(project::State::new(None, project.shader)),
             opener: folder::opener::Opener::default(),
             prompt: None,
             draining: None,
             sessions: 0,
-            is_loading: false,
+            opening_folder: false,
             modal: None,
             settings,
             saving_settings: false,

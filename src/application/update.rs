@@ -35,7 +35,7 @@ impl Application {
                             Mode::Folder(state) => {
                                 state.edited(self.uniforms.uniforms(), self.uniforms.clock(), now)
                             }
-                            Mode::Project { dirty, .. } => *dirty = true,
+                            Mode::Project(state) => state.uniforms_edited(),
                         }
                         task
                     }
@@ -58,8 +58,8 @@ impl Application {
                                     .layout_changed(self.uniforms.uniforms(), self.uniforms.clock())
                                     .map(Message::Folder),
                             ]),
-                            Mode::Project { dirty, .. } => {
-                                *dirty = true;
+                            Mode::Project(state) => {
+                                state.uniforms_edited();
                                 task
                             }
                         }
@@ -70,6 +70,34 @@ impl Application {
             Message::Layout(message) => {
                 self.layout.update(message);
                 Task::none()
+            }
+            Message::Project(message) => {
+                let Mode::Project(state) = &mut self.mode else {
+                    return Task::none();
+                };
+                let action =
+                    state.update(message, &self.document.content(), self.uniforms.uniforms());
+                let task = action.task.map(Message::Project);
+                let saved = match action.instruction {
+                    Some(project::Instruction::Saved) => true,
+                    Some(project::Instruction::Failed(reason)) => {
+                        if reason.is_some() {
+                            self.notice = reason;
+                        }
+                        false
+                    }
+                    None => return task,
+                };
+
+                // Only a Save answered at a prompt waits for the project; a failed or cancelled
+                // save leaves what waits undone.
+                match self
+                    .draining
+                    .take_if(|drain| matches!(drain.step, Step::Project))
+                {
+                    Some(drain) if saved => Task::batch([task, self.start(drain.then)]),
+                    Some(_) | None => task,
+                }
             }
             Message::Folder(message) => {
                 let Mode::Folder(state) = &mut self.mode else {
@@ -207,28 +235,45 @@ impl Application {
                     }
                     // The mode can change between drawing the menu and a click on it.
                     menu::Message::NewProject => match self.mode {
-                        Mode::Project { .. } => self.ask(Pending::NewProject),
+                        Mode::Project(_) => self.ask(Pending::NewProject),
                         Mode::Folder(_) => Task::none(),
                     },
                     menu::Message::CloseFolder => match self.mode {
                         Mode::Folder(_) => self.ask(Pending::CloseFolder),
-                        Mode::Project { .. } => Task::none(),
+                        Mode::Project(_) => Task::none(),
                     },
                     menu::Message::SaveProject => {
                         if self.refuse() {
                             Task::none()
-                        } else if let Mode::Project { file, .. } = &self.mode {
-                            let file = file.clone();
-                            self.save_project(file)
+                        } else if let Mode::Project(state) = &mut self.mode {
+                            self.notice = None;
+                            state
+                                .save(
+                                    project::Target::File,
+                                    self.document.content(),
+                                    self.uniforms.uniforms().clone(),
+                                    self.uniforms.clock(),
+                                )
+                                .map(Message::Project)
                         } else {
                             Task::none()
                         }
                     }
                     menu::Message::SaveProjectAs => {
-                        if self.refuse() || !matches!(self.mode, Mode::Project { .. }) {
+                        if self.refuse() {
                             Task::none()
+                        } else if let Mode::Project(state) = &mut self.mode {
+                            self.notice = None;
+                            state
+                                .save(
+                                    project::Target::Picked,
+                                    self.document.content(),
+                                    self.uniforms.uniforms().clone(),
+                                    self.uniforms.clock(),
+                                )
+                                .map(Message::Project)
                         } else {
-                            self.save_project(None)
+                            Task::none()
                         }
                     }
                 };
@@ -270,7 +315,7 @@ impl Application {
                 if session != self.sessions {
                     return Task::none();
                 }
-                self.is_loading = false;
+                self.opening_folder = false;
 
                 let settings = match result {
                     Ok(json) => {
@@ -297,38 +342,6 @@ impl Application {
                 self.mode = Mode::Folder(Box::new(state));
                 self.program_changed();
                 Task::batch([events, task.map(Message::Folder)])
-            }
-            Message::ProjectSaved(result) => {
-                self.is_loading = false;
-
-                let saved = match result {
-                    Ok((name, shader, uniforms)) => {
-                        if let Mode::Project { file, dirty, text } = &mut self.mode {
-                            *file = Some(name);
-                            *text = shader;
-                            // Uniforms edited while the dialog was open aren't saved.
-                            if *self.uniforms.uniforms() == uniforms {
-                                *dirty = false;
-                            }
-                        }
-                        true
-                    }
-                    Err(file::Error::DialogClosed) => false,
-                    Err(error) => {
-                        self.notice = Some(format!("Could not save the project: {error}"));
-                        false
-                    }
-                };
-
-                // Only a Save answered at a prompt waits for the project; a failed or cancelled
-                // save leaves what waits undone.
-                match self
-                    .draining
-                    .take_if(|drain| matches!(drain.step, Step::Project))
-                {
-                    Some(drain) if saved => self.start(drain.then),
-                    Some(_) | None => Task::none(),
-                }
             }
             // A question already open decides first.
             Message::CloseRequested => self.ask(Pending::Quit),
@@ -467,7 +480,7 @@ impl Application {
                     }
                     Task::batch(tasks)
                 }
-                Mode::Project { .. } => self.save_from(then, Step::File),
+                Mode::Project(_) => self.save_from(then, Step::File),
             },
             (Prompt::Unsaved { then }, Answer::Discard) => self.start(then),
             (
@@ -507,7 +520,7 @@ impl Application {
                         .overwrite(path, self.document.content())
                         .map(Message::Folder)
                 }
-                Mode::Project { .. } => Task::none(),
+                Mode::Project(_) => Task::none(),
             },
             (
                 Prompt::Conflict { .. },
@@ -515,7 +528,7 @@ impl Application {
             ) => Task::none(),
             (Prompt::Delete { path }, Answer::Delete) => match &mut self.mode {
                 Mode::Folder(state) => state.delete(path).map(Message::Folder),
-                Mode::Project { .. } => Task::none(),
+                Mode::Project(_) => Task::none(),
             },
             (
                 Prompt::Delete { .. },
@@ -567,29 +580,11 @@ impl Application {
         )
     }
 
-    /// Saves the project to `file`, or where the user says.
-    pub(super) fn save_project(&mut self, file: Option<file::Name>) -> Task<Message> {
-        self.is_loading = true;
-        self.notice = None;
-        let shader = self.document.content();
-        let uniforms = self.uniforms.uniforms().clone();
-        let json =
-            core::Project::new(shader.clone(), uniforms.clone(), self.uniforms.clock()).to_json();
-
-        Task::perform(
-            async move {
-                let name = file::save_project(file, json).await?;
-                Ok((name, shader, uniforms))
-            },
-            Message::ProjectSaved,
-        )
-    }
-
     /// Starts the scratch analyzer when leaving a folder for a project, returning its events.
     pub(super) fn leave(&mut self) -> Task<Message> {
         match self.mode {
             Mode::Folder(_) => self.restart(analyzer::Workspace::Scratch),
-            Mode::Project { .. } => Task::none(),
+            Mode::Project(_) => Task::none(),
         }
     }
 
@@ -609,9 +604,10 @@ impl Application {
         let time = self.uniforms.time();
         let uniforms = self.uniforms.uniforms();
         match &mut self.mode {
-            Mode::Project { .. } => {
-                let program =
-                    core::Program::project(self.document.content(), uniforms.clone(), time);
+            Mode::Project(state) => {
+                let text = self.document.content();
+                state.text_edited(&text);
+                let program = core::Program::project(text, uniforms.clone(), time);
                 self.viewer.load(&program);
             }
             // Until the first scan the folder's files are unknown, and compiling would report
@@ -643,11 +639,7 @@ impl Application {
             &self.settings,
         );
         self.uniforms = uniforms::State::new(project.uniforms, project.clock);
-        self.mode = Mode::Project {
-            file,
-            dirty: false,
-            text: project.shader,
-        };
+        self.mode = Mode::Project(project::State::new(file, project.shader));
         self.program_changed();
     }
 }

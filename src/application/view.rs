@@ -31,7 +31,7 @@ impl Application {
             document.push_str(" •");
         }
         let (location, status) = match &self.mode {
-            Mode::Project { .. } => (document, None),
+            Mode::Project(_) => (document, None),
             Mode::Folder(state) => (format!("{} · {document}", state.name()), state.status()),
         };
         let title = [Some(location.as_str()), self.notice.as_deref()]
@@ -53,7 +53,7 @@ impl Application {
 
         let panes = container(panes).width(Length::Fill).height(Length::Fill);
         let body: Element<'_, Message> = match &self.mode {
-            Mode::Project { .. } => panes.into(),
+            Mode::Project(_) => panes.into(),
             Mode::Folder(state) => {
                 row![state.view(&self.document).map(Message::Folder), panes].into()
             }
@@ -62,7 +62,7 @@ impl Application {
         // The library entry that is open, which the library mustn't rename or delete.
         let current = match &self.mode {
             Mode::Folder(state) => state.handle().library_id(),
-            Mode::Project { file, .. } => file.as_ref().and_then(file::Name::library_id),
+            Mode::Project(state) => state.file().and_then(file::Name::library_id),
         };
 
         // The content keeps its place in the widget tree whether a modal is open or not, so

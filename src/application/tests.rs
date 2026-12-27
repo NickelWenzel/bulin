@@ -24,6 +24,7 @@ use crate::core::{Project, Uniforms};
 use crate::explorer;
 use crate::file;
 use crate::menu;
+use crate::project;
 use crate::prompt::{Answer, Prompt};
 use crate::settings;
 
@@ -82,6 +83,18 @@ impl Driver {
 
     fn update(&mut self, message: Message) {
         self.task = self.app.update(message, Instant::now());
+
+        // The project stores whether its text is unsaved, so a change that doesn't reach it could
+        // be lost without a question.
+        if let Mode::Project(state) = &mut self.app.mode {
+            let stored = state.is_dirty();
+            state.text_edited(&self.app.document.content());
+            assert_eq!(
+                state.is_dirty(),
+                stored,
+                "the project follows the editor's text"
+            );
+        }
     }
 
     /// Picks the folder at `dir` and, once the app reads its settings, hands them over.
@@ -91,7 +104,7 @@ impl Driver {
             Some(root.clone()),
         )));
         // Only a pick that isn't refused or waiting for the queue reads the settings.
-        if self.app.draining.is_some() || !self.app.is_loading {
+        if self.app.draining.is_some() || !self.app.opening_folder {
             return;
         }
         self.settings(&root);
@@ -562,10 +575,7 @@ fn close_folder_and_open_project_wait_for_the_queue() {
         "the regenerated files are still being written"
     );
     driver.pump();
-    assert!(matches!(
-        driver.app.mode,
-        Mode::Project { file: Some(_), .. }
-    ));
+    assert!(matches!(&driver.app.mode, Mode::Project(state) if state.file().is_some()));
     assert_eq!(
         driver.app.document.content(),
         Project::from_json(json).unwrap().shader
@@ -619,7 +629,7 @@ fn results_of_a_closed_folder_never_reach_a_later_opening() {
         !driver.is_folder(),
         "the first opening's settings are dropped"
     );
-    assert!(driver.app.is_loading);
+    assert!(driver.app.opening_folder);
 
     driver.settings(dir.path());
     assert!(driver.is_folder());
@@ -696,11 +706,10 @@ fn in_flight(driver: &Driver) -> Option<folder::Write> {
 /// A project saved in a file of `dir`, whose shader has unsaved changes.
 fn dirty_project(driver: &mut Driver, dir: &TempDir) -> std::path::PathBuf {
     let file = dir.path().join("project.bulin");
-    driver.app.mode = Mode::Project {
-        file: Some(file::Name::from(file.to_str().unwrap())),
-        dirty: false,
-        text: driver.app.document.content(),
-    };
+    driver.app.mode = Mode::Project(project::State::new(
+        Some(file::Name::from(file.to_str().unwrap())),
+        driver.app.document.content(),
+    ));
     driver.type_text("// edited\n");
     file
 }
@@ -737,10 +746,174 @@ fn project_text_edit_asks_and_save_writes_the_project() {
     let saved = Project::from_json(&fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(saved.shader, edited);
     assert_eq!(driver.app.document.content(), Project::untitled().shader);
-    assert!(matches!(driver.app.mode, Mode::Project { file: None, .. }));
+    assert!(matches!(&driver.app.mode, Mode::Project(state) if state.file().is_none()));
     assert!(driver.app.prompt.is_none());
     assert!(driver.app.draining.is_none());
     assert!(!driver.app.is_dirty());
+}
+
+/// Opens the project file `json`, as picking it does.
+fn open_project(driver: &mut Driver, json: String) {
+    driver.update(Message::Opener(folder::opener::Message::ProjectPicked(Ok(
+        (file::Name::from("/projects/test.bulin"), Arc::new(json)),
+    ))));
+}
+
+#[test]
+fn what_was_typed_while_a_project_was_saved_is_unsaved() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = Driver::new();
+    let file = dirty_project(&mut driver, &dir);
+    let saved = driver.app.document.content();
+
+    driver.update(Message::Menu(menu::Message::SaveProject));
+    let outputs = driver.outputs();
+    driver.type_text("// more\n");
+    for message in outputs {
+        driver.update(message);
+    }
+
+    let project = Project::from_json(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(project.shader, saved);
+    assert!(driver.app.is_dirty());
+
+    for _ in "// more\n".chars() {
+        driver.update(Message::Document(document::Message::Editor(
+            matcha_iced::Event::Editor(matcha_iced::Action::Backspace),
+        )));
+    }
+    assert_eq!(driver.app.document.content(), saved);
+    assert!(!driver.app.is_dirty(), "the text is the saved one again");
+}
+
+#[test]
+fn a_uniform_edited_while_a_project_was_saved_is_unsaved() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = Driver::new();
+    let mut uniforms = Uniforms::default();
+    uniforms.add("radius", Type::Float(0.5)).unwrap();
+    open_project(&mut driver, Project::new("", uniforms, None).to_json());
+    let _ = dirty_project(&mut driver, &dir);
+
+    driver.update(Message::Menu(menu::Message::SaveProject));
+    let outputs = driver.outputs();
+    driver.update(Message::Uniforms(uniforms::Message::set(
+        "radius",
+        Type::Float(0.7),
+    )));
+    for message in outputs {
+        driver.update(message);
+    }
+    assert!(driver.app.is_dirty());
+
+    driver.update(Message::Menu(menu::Message::SaveProject));
+    for message in driver.outputs() {
+        driver.update(message);
+    }
+    assert!(!driver.app.is_dirty());
+}
+
+#[test]
+fn editing_the_uniforms_or_the_clock_is_unsaved_and_ticking_is_not() {
+    let mut uniforms = Uniforms::default();
+    uniforms.add("radius", Type::Float(0.5)).unwrap();
+    let clock = core::Clock::started();
+    let json = Project::new("a\r\nb", uniforms, Some(clock)).to_json();
+    let set = |value| uniforms::Message::set("radius", Type::Float(value));
+
+    let mut driver = Driver::new();
+    open_project(&mut driver, json.clone());
+    let start = Instant::now();
+    for seconds in 0..3 {
+        let now = start + Duration::from_secs(seconds);
+        driver.update(Message::Uniforms(uniforms::Message::tick(now)));
+    }
+    assert_eq!(driver.app.uniforms.time(), Some(2.0));
+    assert!(!driver.app.is_dirty());
+
+    for edits in [
+        vec![set(0.7)],
+        vec![set(0.7), set(0.5)],
+        vec![uniforms::Message::Remove("radius".to_owned())],
+        vec![uniforms::Message::AddTime],
+        vec![uniforms::Message::RemoveTime],
+        vec![uniforms::Message::toggle_clock()],
+        vec![uniforms::Message::reset_clock()],
+    ] {
+        let mut driver = Driver::new();
+        open_project(&mut driver, json.clone());
+        let name = format!("{edits:?}");
+        assert!(!driver.app.is_dirty(), "{name}");
+        for edit in edits {
+            driver.update(Message::Uniforms(edit));
+        }
+        assert!(driver.app.is_dirty(), "{name}");
+    }
+}
+
+#[test]
+fn a_project_save_that_fails_says_why_and_stays_unsaved() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = Driver::new();
+    let file = dirty_project(&mut driver, &dir);
+    fs::create_dir(&file).unwrap();
+
+    driver.update(Message::CloseRequested);
+    driver.answer(Answer::Save);
+    for message in driver.outputs() {
+        driver.update(message);
+    }
+
+    assert!(!driver.exits());
+    assert!(driver.app.draining.is_none());
+    assert!(driver.app.is_dirty());
+    assert!(
+        driver
+            .app
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.starts_with("Could not save the project: "))
+    );
+}
+
+#[test]
+fn closing_the_dialog_of_a_project_save_says_nothing_and_stays_unsaved() {
+    let mut driver = Driver::new();
+    driver.type_text("// edited\n");
+
+    driver.update(Message::CloseRequested);
+    driver.answer(Answer::Save);
+    driver.update(Message::Project(project::Message::Saved(Err(
+        file::Error::DialogClosed,
+    ))));
+
+    assert!(!driver.exits());
+    assert!(driver.app.draining.is_none());
+    assert!(driver.app.is_dirty());
+    assert_eq!(driver.app.notice, None);
+    assert!(driver.app.busy().is_none());
+}
+
+#[test]
+fn a_project_being_saved_refuses_file_actions_silently() {
+    let mut driver = Driver::new();
+    driver.type_text("// edited\n");
+    driver.update(Message::Menu(menu::Message::SaveProject));
+
+    for action in FILE_ACTIONS.into_iter().chain([
+        menu::Message::SaveProject,
+        menu::Message::SaveProjectAs,
+        menu::Message::NewProject,
+        menu::Message::OpenProject,
+        menu::Message::OpenFolder,
+    ]) {
+        driver.update(Message::Menu(action.clone()));
+        assert_eq!(driver.task.units(), 1, "{action:?} only returns focus");
+        assert!(driver.app.prompt.is_none(), "{action:?}");
+        assert_eq!(driver.app.notice, None, "{action:?}");
+    }
+    driver.update(Message::CloseRequested);
+    assert!(driver.app.prompt.is_none());
 }
 
 /// Opens `text` as the file `dir/shader.wesl`, makes the project hold what the editor does, and
@@ -753,11 +926,9 @@ fn dirty_file(driver: &mut Driver, dir: &TempDir) -> std::path::PathBuf {
         Arc::new(LIB.to_owned()),
     )))));
     driver.type_text("// edited\n");
-    if let Mode::Project { text, .. } = &mut driver.app.mode {
-        *text = driver.app.document.content();
-    }
+    driver.app.mode = Mode::Project(project::State::new(None, driver.app.document.content()));
     assert!(driver.app.is_file_dirty());
-    assert!(!driver.app.is_project_dirty());
+    assert!(matches!(&driver.app.mode, Mode::Project(state) if !state.is_dirty()));
     file
 }
 
@@ -1183,13 +1354,13 @@ fn pick_project(driver: &mut Driver, _: &TempDir) {
 
 fn opened_project(driver: &mut Driver) -> bool {
     let json = include_str!("../../assets/test_project.bulin");
-    matches!(driver.app.mode, Mode::Project { file: Some(_), .. })
+    matches!(&driver.app.mode, Mode::Project(state) if state.file().is_some())
         && driver.app.document.content() == Project::from_json(json).unwrap().shader
 }
 
 /// Whether the app is reading the settings of a folder it opens.
 fn opening_folder(driver: &mut Driver) -> bool {
-    driver.app.is_loading
+    driver.app.opening_folder
 }
 
 #[test]
@@ -1199,7 +1370,7 @@ fn each_prompt_with_each_continuation_in_a_project() {
             name: "new project",
             trigger: |driver, _| driver.update(Message::Menu(menu::Message::NewProject)),
             happened: |driver| {
-                matches!(driver.app.mode, Mode::Project { file: None, .. })
+                matches!(&driver.app.mode, Mode::Project(state) if state.file().is_none())
                     && driver.app.document.content() == Project::untitled().shader
             },
         },
@@ -1212,7 +1383,7 @@ fn each_prompt_with_each_continuation_in_a_project() {
             name: "new file",
             trigger: |driver, _| driver.update(Message::Menu(menu::Message::NewFile)),
             happened: |driver| {
-                matches!(driver.app.mode, Mode::Project { file: Some(_), .. })
+                matches!(&driver.app.mode, Mode::Project(state) if state.file().is_some())
                     && driver.app.document.content() == crate::core::program::DEFAULT_SOURCE
             },
         },
@@ -1946,10 +2117,7 @@ fn project_mode_open_project_goes_through_the_opener() {
         ),
     ))));
 
-    assert!(matches!(
-        driver.app.mode,
-        Mode::Project { file: Some(_), .. }
-    ));
+    assert!(matches!(&driver.app.mode, Mode::Project(state) if state.file().is_some()));
     assert_eq!(
         driver.app.document.content(),
         Project::from_json(json).unwrap().shader
