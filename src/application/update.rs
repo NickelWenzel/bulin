@@ -285,7 +285,9 @@ impl Application {
                         self.document
                             .apply(&self.settings, now)
                             .map(Message::Document),
-                        self.settings_changed(),
+                        self.settings_writer
+                            .save(&self.settings)
+                            .map(Message::SettingsSaved),
                     ]),
                     Some(settings::Instruction::Previewed) => Task::batch([
                         task,
@@ -369,21 +371,21 @@ impl Application {
                     self.document
                         .apply(&self.settings, now)
                         .map(Message::Document),
-                    self.settings_changed(),
+                    self.settings_writer
+                        .save(&self.settings)
+                        .map(Message::SettingsSaved),
                 ])
             }
             Message::SettingsSaved(result) => {
-                self.saving_settings = false;
+                let task = self.settings_writer.saved(&result, &self.settings);
                 if let Err(error) = result {
-                    self.notice = Some(format!("Could not save the settings: {error}"));
+                    self.notice = Some(if let settings::storage::Error::BackUp(error) = error {
+                        format!("Could not back up the settings: {error}")
+                    } else {
+                        format!("Could not save the settings: {error}")
+                    });
                 }
-
-                if self.settings_stale {
-                    self.settings_stale = false;
-                    self.settings_changed()
-                } else {
-                    Task::none()
-                }
+                task.map(Message::SettingsSaved)
             }
         }
     }
@@ -549,28 +551,6 @@ impl Application {
             None => {}
         }
         Task::batch([task, action.task.map(Message::Folder)])
-    }
-
-    /// Writes the settings, or has them written again once the write in progress ends.
-    fn settings_changed(&mut self) -> Task<Message> {
-        if self.saving_settings {
-            self.settings_stale = true;
-            return Task::none();
-        }
-
-        if self.settings_unreadable {
-            if let Err(error) = settings::storage::back_up() {
-                self.notice = Some(format!("Could not back up the settings: {error}"));
-                return Task::none();
-            }
-            self.settings_unreadable = false;
-        }
-
-        self.saving_settings = true;
-        Task::perform(
-            settings::storage::save(self.settings.clone()),
-            Message::SettingsSaved,
-        )
     }
 
     /// Starts the scratch analyzer when leaving a folder for a project, returning its events.

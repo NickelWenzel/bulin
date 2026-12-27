@@ -1,8 +1,11 @@
-//! The user's settings: the modal that edits them, where they are stored and how the editor
-//! takes them.
+//! The user's settings: the modal that edits them, where they are stored, when they are written
+//! and how the editor takes them.
 
 pub mod keymap;
 pub mod storage;
+mod writer;
+
+pub use writer::Writer;
 
 use iced::keyboard::{self, key};
 use iced::widget::{button, checkbox, column, container, row, scrollable, slider, text};
