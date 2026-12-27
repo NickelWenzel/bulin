@@ -1,15 +1,8 @@
 //! The controls and ticking for the built-in `time` uniform.
 
-use std::time::Duration;
-
-#[cfg(not(target_arch = "wasm32"))]
-use std::time::Instant;
-#[cfg(target_arch = "wasm32")]
-use wasmtimer::std::Instant;
-
-use iced::time;
+use iced::time::Instant;
 use iced::widget::{button, row, text};
-use iced::{Element, Length, Subscription};
+use iced::{Element, Length, Subscription, window};
 
 use crate::core::Clock;
 
@@ -70,9 +63,11 @@ impl State {
         .into()
     }
 
+    /// Ticks once per frame while the clock runs. A hidden window may draw no frames, and the
+    /// first tick after that makes up for the whole gap.
     pub fn subscription(&self) -> Subscription<Message> {
         if self.clock.is_running() {
-            time::every(Duration::from_millis(10)).map(Message::Tick)
+            window::frames().map(Message::Tick)
         } else {
             Subscription::none()
         }
@@ -93,5 +88,43 @@ impl From<Clock> for State {
             clock,
             last_tick: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn a_running_clock_advances_by_the_time_between_ticks() {
+        let mut state = State::new();
+        let start = Instant::now();
+
+        for (at, seconds) in [(0, 0.0), (250, 0.25), (375, 0.375), (60_000, 60.0)] {
+            state.update(Message::Tick(start + Duration::from_millis(at)));
+            assert_eq!(state.seconds(), seconds, "{at} ms after the first tick");
+        }
+    }
+
+    #[test]
+    fn a_pause_adds_no_time() {
+        let mut state = State::new();
+        let start = Instant::now();
+        let tick = |seconds| Message::Tick(start + Duration::from_secs(seconds));
+
+        state.update(tick(0));
+        state.update(tick(1));
+        state.update(Message::Toggle);
+        // A tick already on its way when the clock was paused still arrives.
+        state.update(tick(2));
+        assert_eq!(state.seconds(), 1.0);
+
+        state.update(Message::Toggle);
+        state.update(tick(10));
+        assert_eq!(state.seconds(), 1.0);
+        state.update(tick(11));
+        assert_eq!(state.seconds(), 2.0);
     }
 }
