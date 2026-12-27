@@ -3,6 +3,7 @@ use iced::widget::operation;
 
 use super::transition::{Busy, Step};
 use super::*;
+use crate::action::Action;
 
 impl Application {
     pub fn update(&mut self, message: Message, now: Instant) -> Task<Message> {
@@ -18,49 +19,9 @@ impl Application {
                 let action = self
                     .document
                     .update(message, now, &mut self.analyzer, &self.settings);
-                let task = action.task.map(Message::Document);
-                match action.instruction {
-                    Some(document::Instruction::Changed) => self.program_changed(),
-                    Some(document::Instruction::FileSaved(result)) => {
-                        // Only a Save answered at a prompt waits for the file; a failed or
-                        // cancelled save leaves what waits undone.
-                        if let Some(drain) = self
-                            .draining
-                            .take_if(|drain| matches!(drain.step, Step::File))
-                            && result.is_ok()
-                        {
-                            let next = self.save_from(drain.then, Step::Project);
-                            return Task::batch([task, next]);
-                        }
-                    }
-                    None => {}
-                }
-                task
+                self.document_updated(action)
             }
-            Message::Save => {
-                // A document dialog answering after a project switch would land in the new project.
-                if self.refuse() {
-                    return Task::none();
-                }
-                // Only folder files save in a folder: the placeholder before the main file opens
-                // has nowhere to go.
-                if matches!(self.mode, Mode::Folder(_))
-                    && !matches!(self.document.location(), document::Location::Folder(_))
-                {
-                    return Task::none();
-                }
-                let action = self.document.save();
-                let task = action.task.map(Message::Document);
-                if let Some(document::Save { path, text, base }) = action.instruction
-                    && let Mode::Folder(state) = &mut self.mode
-                {
-                    match state.save(path, text, base) {
-                        Ok(save) => return Task::batch([task, save.map(Message::Folder)]),
-                        Err(reason) => self.notice = Some(reason),
-                    }
-                }
-                task
-            }
+            Message::Save => self.save(),
             Message::Uniforms(message) => {
                 let action = self.uniforms.update(message);
                 let task = action.task.map(Message::Uniforms);
@@ -168,125 +129,7 @@ impl Application {
                 // changed.
                 Task::batch([task, self.ask(then)])
             }
-            Message::Prompt(answer) => {
-                let Some(prompt) = self.prompt.take() else {
-                    return Task::none();
-                };
-                let task = match (prompt, answer) {
-                    (Prompt::Unsaved { then }, Answer::Save) => match &mut self.mode {
-                        Mode::Folder(state) => {
-                            let action = self.document.save();
-                            let mut tasks = vec![action.task.map(Message::Document)];
-                            let saved = match action.instruction {
-                                Some(document::Save { path, text, base }) => {
-                                    state.save(path, text, base)
-                                }
-                                None => Ok(Task::none()),
-                            };
-                            match saved {
-                                Ok(save) => {
-                                    tasks.push(save.map(Message::Folder));
-                                    if then.leaves() {
-                                        tasks.push(
-                                            state
-                                                .leave(
-                                                    self.uniforms.uniforms(),
-                                                    self.uniforms.clock(),
-                                                )
-                                                .map(Message::Folder),
-                                        );
-                                    }
-                                    self.draining = Some(Drain {
-                                        then,
-                                        step: Step::Queue,
-                                    });
-                                    tasks.push(self.drain());
-                                }
-                                Err(reason) => self.notice = Some(reason),
-                            }
-                            Task::batch(tasks)
-                        }
-                        Mode::Project { .. } => self.save_from(then, Step::File),
-                    },
-                    (Prompt::Unsaved { then }, Answer::Discard) => self.start(then),
-                    (
-                        Prompt::Unsaved { .. },
-                        Answer::Cancel
-                        | Answer::Reload
-                        | Answer::KeepMine
-                        | Answer::Overwrite
-                        | Answer::Delete,
-                    ) => Task::none(),
-                    (
-                        Prompt::ChangedOnDisk { path, .. } | Prompt::Conflict { path, .. },
-                        Answer::Reload,
-                    ) => {
-                        if let Mode::Folder(state) = &mut self.mode {
-                            state.reload(&path, &mut self.document, &mut self.analyzer);
-                        }
-                        Task::none()
-                    }
-                    // Cancel is the choice that loses nothing.
-                    (Prompt::ChangedOnDisk { path, .. }, Answer::KeepMine | Answer::Cancel) => {
-                        if let Mode::Folder(state) = &mut self.mode {
-                            state.keep(&path, &mut self.document);
-                        }
-                        Task::none()
-                    }
-                    (
-                        Prompt::ChangedOnDisk { .. },
-                        Answer::Save | Answer::Discard | Answer::Overwrite | Answer::Delete,
-                    ) => Task::none(),
-                    // What the editor holds now, typed after the question too.
-                    (Prompt::Conflict { path, .. }, Answer::Overwrite) => match &mut self.mode {
-                        Mode::Folder(state) => {
-                            // The user has seen what storage holds, so it isn't asked about again.
-                            state.keep(&path, &mut self.document);
-                            state
-                                .overwrite(path, self.document.content())
-                                .map(Message::Folder)
-                        }
-                        Mode::Project { .. } => Task::none(),
-                    },
-                    (
-                        Prompt::Conflict { .. },
-                        Answer::Cancel
-                        | Answer::Save
-                        | Answer::Discard
-                        | Answer::KeepMine
-                        | Answer::Delete,
-                    ) => Task::none(),
-                    (Prompt::Delete { path }, Answer::Delete) => match &mut self.mode {
-                        Mode::Folder(state) => state.delete(path).map(Message::Folder),
-                        Mode::Project { .. } => Task::none(),
-                    },
-                    (
-                        Prompt::Delete { .. },
-                        Answer::Cancel
-                        | Answer::Save
-                        | Answer::Discard
-                        | Answer::Reload
-                        | Answer::KeepMine
-                        | Answer::Overwrite,
-                    ) => Task::none(),
-                };
-
-                // The document is checked against what changed on disk while the user answered.
-                let Mode::Folder(state) = &mut self.mode else {
-                    return task;
-                };
-                let action = state.release(&mut self.document, &mut self.analyzer);
-                match action.instruction {
-                    Some(folder::Instruction::Ask(prompt)) => self.raise(prompt),
-                    Some(folder::Instruction::ProgramChanged) => self.program_changed(),
-                    Some(folder::Instruction::Failed(reason)) => {
-                        self.notice = Some(reason);
-                        self.draining = None;
-                    }
-                    None => {}
-                }
-                Task::batch([task, action.task.map(Message::Folder)])
-            }
+            Message::Prompt(answer) => self.answer(answer),
             Message::ShowMenu => {
                 self.modal = Some(Modal::Menu);
                 // The editor would otherwise keep taking keys behind the modal.
@@ -299,66 +142,97 @@ impl Application {
                 None => Task::none(),
             },
             Message::Escape => match self.busy() {
-                Some(Busy::Prompt) => self.react(Message::Prompt(Answer::Cancel), now),
+                Some(Busy::Prompt) => self.answer(Answer::Cancel),
                 Some(Busy::Dialog) if self.opener.is_busy() => {
                     self.opener.close();
                     Task::none()
                 }
-                Some(Busy::Dialog | Busy::Draining) | None => self.react(Message::CloseModal, now),
+                Some(Busy::Dialog | Busy::Draining) | None => match self.modal.take() {
+                    Some(_) => operation::focus(EDITOR),
+                    None => Task::none(),
+                },
             },
             Message::Menu(message) => {
                 self.modal = None;
-                let message = match message {
+                let task = match message {
                     menu::Message::Settings => {
                         self.modal = Some(Modal::Settings(settings::State::new()));
                         return Task::none();
                     }
                     // The find bar takes focus as it opens.
                     menu::Message::Find => {
-                        return self.react(
-                            Message::Document(document::Message::Editor(
-                                matcha_iced::Event::OpenFind,
-                            )),
-                            now,
-                        );
+                        let action = self.document.find(now, &mut self.analyzer);
+                        return self.document_updated(action);
                     }
                     menu::Message::Replace => {
-                        return self.react(
-                            Message::Document(document::Message::Editor(
-                                matcha_iced::Event::OpenReplace,
-                            )),
-                            now,
-                        );
+                        let action = self.document.replace(now, &mut self.analyzer);
+                        return self.document_updated(action);
                     }
-                    menu::Message::OpenFile => {
-                        let task = self.ask(Pending::OpenFile);
-                        return Task::batch([operation::focus(EDITOR), task]);
+                    menu::Message::Undo => {
+                        let action = self.document.undo(now, &mut self.analyzer);
+                        self.document_updated(action)
                     }
-                    menu::Message::NewFile => {
-                        let task = self.ask(Pending::NewFile);
-                        return Task::batch([operation::focus(EDITOR), task]);
+                    menu::Message::Redo => {
+                        let action = self.document.redo(now, &mut self.analyzer);
+                        self.document_updated(action)
                     }
-                    menu::Message::SaveFile => Message::Save,
+                    menu::Message::OpenFile => self.ask(Pending::OpenFile),
+                    menu::Message::NewFile => self.ask(Pending::NewFile),
+                    menu::Message::SaveFile => self.save(),
                     menu::Message::SaveFileAs => {
                         // Its dialog answering after a project switch would land in the new
                         // project.
-                        let task = if self.refuse() {
+                        if self.refuse() {
                             Task::none()
                         } else {
                             self.document.save_as().map(Message::Document)
-                        };
-                        return Task::batch([operation::focus(EDITOR), task]);
+                        }
                     }
-                    menu::Message::Undo => Message::Document(document::Message::Undo),
-                    menu::Message::Redo => Message::Document(document::Message::Redo),
-                    menu::Message::OpenProject => Message::OpenProject,
-                    menu::Message::NewProject => Message::NewProject,
-                    menu::Message::SaveProject => Message::SaveProject,
-                    menu::Message::SaveProjectAs => Message::SaveProjectAs,
-                    menu::Message::OpenFolder => Message::OpenFolder,
-                    menu::Message::CloseFolder => Message::CloseFolder,
+                    // What is unsaved is asked about once the user picked something to open.
+                    menu::Message::OpenProject => {
+                        if self.refuse() {
+                            Task::none()
+                        } else {
+                            self.notice = None;
+                            self.opener.open_project().map(Message::Opener)
+                        }
+                    }
+                    menu::Message::OpenFolder => {
+                        if self.refuse() {
+                            Task::none()
+                        } else {
+                            self.notice = None;
+                            self.opener.open_folder().map(Message::Opener)
+                        }
+                    }
+                    // The mode can change between drawing the menu and a click on it.
+                    menu::Message::NewProject => match self.mode {
+                        Mode::Project { .. } => self.ask(Pending::NewProject),
+                        Mode::Folder(_) => Task::none(),
+                    },
+                    menu::Message::CloseFolder => match self.mode {
+                        Mode::Folder(_) => self.ask(Pending::CloseFolder),
+                        Mode::Project { .. } => Task::none(),
+                    },
+                    menu::Message::SaveProject => {
+                        if self.refuse() {
+                            Task::none()
+                        } else if let Mode::Project { file, .. } = &self.mode {
+                            let file = file.clone();
+                            self.save_project(file)
+                        } else {
+                            Task::none()
+                        }
+                    }
+                    menu::Message::SaveProjectAs => {
+                        if self.refuse() || !matches!(self.mode, Mode::Project { .. }) {
+                            Task::none()
+                        } else {
+                            self.save_project(None)
+                        }
+                    }
                 };
-                Task::batch([operation::focus(EDITOR), self.react(message, now)])
+                Task::batch([operation::focus(EDITOR), task])
             }
             Message::Settings(message) => {
                 let Some(Modal::Settings(state)) = &mut self.modal else {
@@ -387,25 +261,6 @@ impl Application {
                     }
                     None => task,
                 }
-            }
-            // What is unsaved is asked about once the user picked something to open.
-            Message::OpenProject | Message::OpenFolder => {
-                if self.refuse() {
-                    return Task::none();
-                }
-                self.notice = None;
-                let task = if matches!(message, Message::OpenFolder) {
-                    self.opener.open_folder()
-                } else {
-                    self.opener.open_project()
-                };
-                task.map(Message::Opener)
-            }
-            Message::CloseFolder => {
-                if !matches!(self.mode, Mode::Folder(_)) {
-                    return Task::none();
-                }
-                self.ask(Pending::CloseFolder)
             }
             Message::FolderSettings {
                 session,
@@ -442,28 +297,6 @@ impl Application {
                 self.mode = Mode::Folder(Box::new(state));
                 self.program_changed();
                 Task::batch([events, task.map(Message::Folder)])
-            }
-            Message::NewProject => {
-                if !matches!(self.mode, Mode::Project { .. }) {
-                    return Task::none();
-                }
-                self.ask(Pending::NewProject)
-            }
-            Message::SaveProject => {
-                if self.refuse() {
-                    return Task::none();
-                }
-                let Mode::Project { file, .. } = &self.mode else {
-                    return Task::none();
-                };
-                let file = file.clone();
-                self.save_project(file)
-            }
-            Message::SaveProjectAs => {
-                if self.refuse() || !matches!(self.mode, Mode::Project { .. }) {
-                    return Task::none();
-                }
-                self.save_project(None)
             }
             Message::ProjectSaved(result) => {
                 self.is_loading = false;
@@ -505,11 +338,7 @@ impl Application {
                     return Task::none();
                 }
                 let action = self.document.lsp(&mut self.analyzer, event);
-                match action.instruction {
-                    Some(document::Instruction::Changed) => self.program_changed(),
-                    Some(document::Instruction::FileSaved(_)) | None => {}
-                }
-                action.task.map(Message::Document)
+                self.document_updated(action)
             }
             Message::KeyPressed {
                 key,
@@ -551,6 +380,169 @@ impl Application {
                 }
             }
         }
+    }
+
+    /// Acts on what a change to the document asks for, returning its task.
+    fn document_updated(
+        &mut self,
+        action: Action<document::Instruction, document::Message>,
+    ) -> Task<Message> {
+        let task = action.task.map(Message::Document);
+        match action.instruction {
+            Some(document::Instruction::Changed) => self.program_changed(),
+            Some(document::Instruction::FileSaved(result)) => {
+                // Only a Save answered at a prompt waits for the file; a failed or
+                // cancelled save leaves what waits undone.
+                if let Some(drain) = self
+                    .draining
+                    .take_if(|drain| matches!(drain.step, Step::File))
+                    && result.is_ok()
+                {
+                    let next = self.save_from(drain.then, Step::Project);
+                    return Task::batch([task, next]);
+                }
+            }
+            None => {}
+        }
+        task
+    }
+
+    /// Saves the document, unless the app is busy or a folder has no file open.
+    fn save(&mut self) -> Task<Message> {
+        // A document dialog answering after a project switch would land in the new project.
+        if self.refuse() {
+            return Task::none();
+        }
+        // Only folder files save in a folder: the placeholder before the main file opens
+        // has nowhere to go.
+        if matches!(self.mode, Mode::Folder(_))
+            && !matches!(self.document.location(), document::Location::Folder(_))
+        {
+            return Task::none();
+        }
+        let action = self.document.save();
+        let task = action.task.map(Message::Document);
+        if let Some(document::Save { path, text, base }) = action.instruction
+            && let Mode::Folder(state) = &mut self.mode
+        {
+            match state.save(path, text, base) {
+                Ok(save) => return Task::batch([task, save.map(Message::Folder)]),
+                Err(reason) => self.notice = Some(reason),
+            }
+        }
+        task
+    }
+
+    /// Does what `answer` says to the open question, if there is one.
+    fn answer(&mut self, answer: Answer) -> Task<Message> {
+        let Some(prompt) = self.prompt.take() else {
+            return Task::none();
+        };
+        let task = match (prompt, answer) {
+            (Prompt::Unsaved { then }, Answer::Save) => match &mut self.mode {
+                Mode::Folder(state) => {
+                    let action = self.document.save();
+                    let mut tasks = vec![action.task.map(Message::Document)];
+                    let saved = match action.instruction {
+                        Some(document::Save { path, text, base }) => state.save(path, text, base),
+                        None => Ok(Task::none()),
+                    };
+                    match saved {
+                        Ok(save) => {
+                            tasks.push(save.map(Message::Folder));
+                            if then.leaves() {
+                                tasks.push(
+                                    state
+                                        .leave(self.uniforms.uniforms(), self.uniforms.clock())
+                                        .map(Message::Folder),
+                                );
+                            }
+                            self.draining = Some(Drain {
+                                then,
+                                step: Step::Queue,
+                            });
+                            tasks.push(self.drain());
+                        }
+                        Err(reason) => self.notice = Some(reason),
+                    }
+                    Task::batch(tasks)
+                }
+                Mode::Project { .. } => self.save_from(then, Step::File),
+            },
+            (Prompt::Unsaved { then }, Answer::Discard) => self.start(then),
+            (
+                Prompt::Unsaved { .. },
+                Answer::Cancel
+                | Answer::Reload
+                | Answer::KeepMine
+                | Answer::Overwrite
+                | Answer::Delete,
+            ) => Task::none(),
+            (
+                Prompt::ChangedOnDisk { path, .. } | Prompt::Conflict { path, .. },
+                Answer::Reload,
+            ) => {
+                if let Mode::Folder(state) = &mut self.mode {
+                    state.reload(&path, &mut self.document, &mut self.analyzer);
+                }
+                Task::none()
+            }
+            // Cancel is the choice that loses nothing.
+            (Prompt::ChangedOnDisk { path, .. }, Answer::KeepMine | Answer::Cancel) => {
+                if let Mode::Folder(state) = &mut self.mode {
+                    state.keep(&path, &mut self.document);
+                }
+                Task::none()
+            }
+            (
+                Prompt::ChangedOnDisk { .. },
+                Answer::Save | Answer::Discard | Answer::Overwrite | Answer::Delete,
+            ) => Task::none(),
+            // What the editor holds now, typed after the question too.
+            (Prompt::Conflict { path, .. }, Answer::Overwrite) => match &mut self.mode {
+                Mode::Folder(state) => {
+                    // The user has seen what storage holds, so it isn't asked about again.
+                    state.keep(&path, &mut self.document);
+                    state
+                        .overwrite(path, self.document.content())
+                        .map(Message::Folder)
+                }
+                Mode::Project { .. } => Task::none(),
+            },
+            (
+                Prompt::Conflict { .. },
+                Answer::Cancel | Answer::Save | Answer::Discard | Answer::KeepMine | Answer::Delete,
+            ) => Task::none(),
+            (Prompt::Delete { path }, Answer::Delete) => match &mut self.mode {
+                Mode::Folder(state) => state.delete(path).map(Message::Folder),
+                Mode::Project { .. } => Task::none(),
+            },
+            (
+                Prompt::Delete { .. },
+                Answer::Cancel
+                | Answer::Save
+                | Answer::Discard
+                | Answer::Reload
+                | Answer::KeepMine
+                | Answer::Overwrite,
+            ) => Task::none(),
+        };
+
+        // The document is checked against what changed on disk while the user answered.
+        let Mode::Folder(state) = &mut self.mode else {
+            return task;
+        };
+        let action = state.release(&mut self.document, &mut self.analyzer);
+        match action.instruction {
+            Some(folder::Instruction::Ask(prompt)) => self.raise(prompt),
+            Some(folder::Instruction::ProgramChanged) => self.program_changed(),
+            Some(folder::Instruction::Failed(reason)) => {
+                self.notice = Some(reason);
+                self.draining = None;
+            }
+            None => {}
+        }
+        Task::batch([task, action.task.map(Message::Folder)])
     }
 
     /// Writes the settings, or has them written again once the write in progress ends.

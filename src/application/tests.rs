@@ -532,14 +532,14 @@ fn close_folder_and_open_project_wait_for_the_queue() {
     let mut driver = Driver::new();
     driver.open(&dir);
 
-    driver.update(Message::CloseFolder);
+    driver.update(Message::Menu(menu::Message::CloseFolder));
     assert!(driver.app.draining.is_some());
     assert!(driver.is_folder());
-    driver.update(Message::OpenFolder);
+    driver.update(Message::Menu(menu::Message::OpenFolder));
     assert_eq!(driver.app.notice.as_deref(), Some(DRAINING));
     assert!(!driver.app.opener.is_busy());
     driver.app.notice = None;
-    driver.update(Message::OpenProject);
+    driver.update(Message::Menu(menu::Message::OpenProject));
     assert_eq!(driver.app.notice.as_deref(), Some(DRAINING));
 
     driver.pump();
@@ -601,7 +601,7 @@ fn results_of_a_closed_folder_never_reach_a_later_opening() {
     let dir = folder();
     let mut driver = Driver::new();
     driver.enter(&dir);
-    driver.update(Message::CloseFolder);
+    driver.update(Message::Menu(menu::Message::CloseFolder));
     driver.pump();
     assert!(!driver.is_folder());
     driver.scan(&dir, 1);
@@ -713,7 +713,7 @@ fn project_text_edit_asks_and_save_writes_the_project() {
     let edited = driver.app.document.content();
     assert!(driver.app.is_dirty());
 
-    driver.update(Message::NewProject);
+    driver.update(Message::Menu(menu::Message::NewProject));
     assert!(matches!(
         driver.app.prompt,
         Some(Prompt::Unsaved {
@@ -1197,7 +1197,7 @@ fn each_prompt_with_each_continuation_in_a_project() {
     let cases = [
         Case {
             name: "new project",
-            trigger: |driver, _| driver.update(Message::NewProject),
+            trigger: |driver, _| driver.update(Message::Menu(menu::Message::NewProject)),
             happened: |driver| {
                 matches!(driver.app.mode, Mode::Project { file: None, .. })
                     && driver.app.document.content() == Project::untitled().shader
@@ -1273,7 +1273,7 @@ fn each_prompt_with_each_continuation_in_a_folder() {
     let cases = [
         Case {
             name: "close folder",
-            trigger: |driver, _| driver.update(Message::CloseFolder),
+            trigger: |driver, _| driver.update(Message::Menu(menu::Message::CloseFolder)),
             happened: |driver| !driver.is_folder(),
         },
         Case {
@@ -1348,7 +1348,7 @@ fn a_disk_change_during_a_prompt_is_rechecked_on_close() {
     driver.type_text("// edited\n");
     let edited = driver.app.document.content();
 
-    driver.update(Message::CloseFolder);
+    driver.update(Message::Menu(menu::Message::CloseFolder));
     driver.changes(vec![changed("main.wesl", "// theirs\n")]);
     assert_eq!(driver.app.document.content(), edited);
     assert_eq!(driver.app.document.base(), Some(MAIN));
@@ -1402,7 +1402,7 @@ fn a_conflict_during_another_prompt_raises_nothing() {
     driver.save();
     let write = in_flight(&driver).unwrap();
 
-    driver.update(Message::CloseFolder);
+    driver.update(Message::Menu(menu::Message::CloseFolder));
     driver.update(Message::Folder(folder::Message::Wrote {
         session: driver.app.sessions,
         path: write.path,
@@ -1493,7 +1493,7 @@ fn escape_cancels_a_prompt() {
     let mut driver = Driver::new();
     let _ = dirty_project(&mut driver, &dir);
     let edited = driver.app.document.content();
-    driver.update(Message::NewProject);
+    driver.update(Message::Menu(menu::Message::NewProject));
     assert!(driver.app.prompt.is_some());
 
     driver.update(Message::Escape);
@@ -1504,14 +1504,36 @@ fn escape_cancels_a_prompt() {
 }
 
 #[test]
+fn escape_answers_a_question_before_it_closes_a_modal() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = Driver::new();
+    let _ = dirty_project(&mut driver, &dir);
+    driver.update(Message::Menu(menu::Message::Settings));
+    driver.update(Message::CloseRequested);
+    assert!(driver.app.prompt.is_some());
+
+    driver.update(Message::Escape);
+    assert!(driver.app.prompt.is_none());
+    assert!(matches!(driver.app.modal, Some(Modal::Settings(_))));
+    assert_eq!(driver.task.units(), 0);
+
+    driver.update(Message::Escape);
+    assert!(driver.app.modal.is_none());
+    assert_eq!(driver.task.units(), 1, "the editor gets focus back");
+
+    driver.update(Message::Escape);
+    assert_eq!(driver.task.units(), 0);
+}
+
+#[test]
 fn a_prompt_refuses_other_file_actions() {
     let dir = tempfile::tempdir().unwrap();
     let mut driver = Driver::new();
     let _ = dirty_project(&mut driver, &dir);
-    driver.update(Message::NewProject);
+    driver.update(Message::Menu(menu::Message::NewProject));
 
     driver.update(Message::CloseRequested);
-    driver.update(Message::OpenFolder);
+    driver.update(Message::Menu(menu::Message::OpenFolder));
     driver.save();
 
     assert!(matches!(
@@ -1685,6 +1707,65 @@ fn save_leaves_a_read_only_document_alone() {
     assert_eq!(driver.app.notice, None);
 }
 
+#[test]
+fn undo_and_redo_from_the_menu_update_the_preview() {
+    let mut driver = Driver::new();
+    let shader = driver.app.document.content();
+    driver.type_text("@");
+    assert!(driver.app.viewer.error().is_some());
+
+    driver.update(Message::Menu(menu::Message::Undo));
+    assert_eq!(driver.app.document.content(), shader);
+    assert_eq!(driver.app.viewer.error(), None);
+    assert!(!driver.app.is_dirty());
+
+    driver.update(Message::Menu(menu::Message::Redo));
+    assert_eq!(driver.app.document.content(), format!("@{shader}"));
+    assert!(driver.app.viewer.error().is_some());
+    assert!(driver.app.is_dirty());
+}
+
+#[test]
+fn undo_from_the_menu_leaves_a_read_only_document_alone() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    let package = ".bulin/uniforms/package.wesl";
+    driver.explore(explorer::Message::Open(path(package)));
+    for message in driver.outputs() {
+        driver.update(message);
+    }
+    assert!(is_at(&driver, package));
+    let before = driver.app.document.content();
+    // bulin rewrites the open file, which the editor takes in as a change that can be undone.
+    driver.update(Message::Uniforms(uniforms::Message::AddTime));
+    driver.pump();
+    let after = fs::read_to_string(dir.path().join(package)).unwrap();
+    driver.changes(vec![changed(package, &after)]);
+    assert_ne!(after, before);
+    assert_eq!(driver.app.document.content(), after);
+
+    driver.update(Message::Menu(menu::Message::Undo));
+
+    assert_eq!(driver.app.document.content(), after);
+    assert!(!driver.app.document.is_dirty());
+}
+
+#[test]
+fn settings_and_find_from_the_menu_dont_return_focus_to_the_editor() {
+    let mut driver = Driver::new();
+
+    driver.update(Message::Menu(menu::Message::Settings));
+    assert_eq!(driver.task.units(), 0);
+
+    for action in [menu::Message::Find, menu::Message::Replace] {
+        driver.update(Message::ShowMenu);
+        driver.update(Message::Menu(action.clone()));
+        assert!(driver.app.modal.is_none(), "{action:?}");
+        assert_eq!(driver.task.units(), 1, "{action:?} focuses the find bar");
+    }
+}
+
 /// What the app's subscriptions send when `key` is pressed with `modifiers` and a widget takes
 /// it.
 fn captured_press(driver: &Driver, key: &str, modifiers: Modifiers) -> Vec<Message> {
@@ -1763,7 +1844,7 @@ fn open_a_type_save_open_b_undo_leaves_b_unchanged() {
     driver.explore(explorer::Message::Open(path("other.wesl")));
     assert_eq!(driver.app.document.content(), OTHER);
 
-    driver.update(Message::Document(document::Message::Undo));
+    driver.update(Message::Menu(menu::Message::Undo));
     assert_eq!(driver.app.document.content(), OTHER);
     assert!(!driver.app.document.is_dirty());
 }
@@ -1798,7 +1879,7 @@ fn folder_exits_queue_settings_before_the_drain() {
     let next = folder();
     let json = include_str!("../../assets/test_project.bulin");
     let exits = [
-        Message::CloseFolder,
+        Message::Menu(menu::Message::CloseFolder),
         Message::Opener(folder::opener::Message::FolderPicked(Some(
             next.path().to_owned(),
         ))),
@@ -1900,7 +1981,7 @@ fn a_restart_drops_old_generations_without_panicking() {
     let (_other, mut other) = analyzer::Analyzer::start(analyzer::Workspace::Scratch);
     let event = driver.runtime.block_on(other.next()).unwrap();
 
-    driver.update(Message::CloseFolder);
+    driver.update(Message::Menu(menu::Message::CloseFolder));
     driver.pump();
     assert!(!driver.is_folder());
     assert_ne!(driver.app.analyzer.generation(), stale);

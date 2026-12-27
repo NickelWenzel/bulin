@@ -86,8 +86,6 @@ pub enum Message {
     FileOpened(Result<(file::Name, Arc<String>), file::Error>),
     /// Where the file was saved, with the text saved there.
     FileSaved(Result<(file::Name, String), file::Error>),
-    Undo,
-    Redo,
 }
 
 pub enum Instruction {
@@ -198,6 +196,30 @@ impl State {
         Task::perform(save(None, self.content()), Message::FileSaved)
     }
 
+    /// Undoes the last edit, unless the document is read-only.
+    pub fn undo(&mut self, now: Instant, analyzer: &mut Analyzer) -> Action<Instruction, Message> {
+        self.dispatch(Event::Editor(matcha_iced::Action::Undo), now, analyzer)
+    }
+
+    /// Redoes the last undone edit, unless the document is read-only.
+    pub fn redo(&mut self, now: Instant, analyzer: &mut Analyzer) -> Action<Instruction, Message> {
+        self.dispatch(Event::Editor(matcha_iced::Action::Redo), now, analyzer)
+    }
+
+    /// Opens the find bar, which takes focus, unless the settings turn it off.
+    pub fn find(&mut self, now: Instant, analyzer: &mut Analyzer) -> Action<Instruction, Message> {
+        self.dispatch(Event::OpenFind, now, analyzer)
+    }
+
+    /// Opens the find bar with its replace row, as [`State::find`] does.
+    pub fn replace(
+        &mut self,
+        now: Instant,
+        analyzer: &mut Analyzer,
+    ) -> Action<Instruction, Message> {
+        self.dispatch(Event::OpenReplace, now, analyzer)
+    }
+
     /// Makes the editor follow `settings`, keeping its document.
     pub fn apply(&mut self, settings: &core::Settings, now: Instant) -> Task<Message> {
         // Turning find off leaves an open bar drawn, but closing it works either way.
@@ -262,30 +284,7 @@ impl State {
         settings: &core::Settings,
     ) -> Action<Instruction, Message> {
         match message {
-            Message::Editor(event) if self.read_only && edits(&event) => Action::none(),
-            Message::Editor(event) => {
-                let action = Action::task(self.editor.update(event, now).map(Message::Editor));
-                analyzer.sync(&mut self.editor);
-
-                if self.editor.take_dirty() {
-                    self.check_dirty();
-                    self.changed(action)
-                } else {
-                    action
-                }
-            }
-            Message::Undo => self.update(
-                Message::Editor(Event::Editor(matcha_iced::Action::Undo)),
-                now,
-                analyzer,
-                settings,
-            ),
-            Message::Redo => self.update(
-                Message::Editor(Event::Editor(matcha_iced::Action::Redo)),
-                now,
-                analyzer,
-                settings,
-            ),
+            Message::Editor(event) => self.dispatch(event, now, analyzer),
             Message::FileOpened(result) => {
                 self.is_loading = false;
 
@@ -477,6 +476,28 @@ impl State {
             read_only,
             problems: Problems::default(),
             failure: None,
+        }
+    }
+
+    /// Applies an editor event and tells the analyzer what it changed. A read-only document
+    /// refuses the events that edit.
+    fn dispatch(
+        &mut self,
+        event: Event,
+        now: Instant,
+        analyzer: &mut Analyzer,
+    ) -> Action<Instruction, Message> {
+        if self.read_only && edits(&event) {
+            return Action::none();
+        }
+        let action = Action::task(self.editor.update(event, now).map(Message::Editor));
+        analyzer.sync(&mut self.editor);
+
+        if self.editor.take_dirty() {
+            self.check_dirty();
+            self.changed(action)
+        } else {
+            action
         }
     }
 
@@ -691,12 +712,7 @@ mod tests {
         assert!(document.is_dirty());
         assert_eq!(document.label(), "main.wesl");
 
-        let _ = document.update(
-            Message::Undo,
-            Instant::now(),
-            &mut analyzer,
-            &Settings::default(),
-        );
+        let _ = document.undo(Instant::now(), &mut analyzer);
         assert!(!document.is_dirty());
     }
 
