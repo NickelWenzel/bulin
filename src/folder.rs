@@ -136,8 +136,8 @@ pub struct State {
     settings_locked: bool,
     /// When the user last edited a value the settings hold, until the settings are written.
     settings_dirty_since: Option<Instant>,
-    /// Whether storage refused a write, after which bulin writes only what the user saves: one
-    /// read-only file mustn't keep the others from being saved.
+    /// Whether storage refused one of bulin's own files, after which bulin writes only what the
+    /// user saves.
     read_only: bool,
     /// Whether the folder no longer exists, after which bulin writes nothing.
     gone: bool,
@@ -541,18 +541,19 @@ impl State {
                         )))
                     }
                     Err(error) => {
-                        let was_read_only = self.read_only;
-                        self.read_only |= matches!(error, Error::Denied(_));
                         let is_own = creates_manifest
                             || path.as_str() == SETTINGS
                             || generated("").iter().any(|(own, _)| *own == path);
                         match error {
                             // Said once: the folder can still be left without these files.
-                            Error::Denied(_) if is_own && was_read_only => None,
-                            Error::Denied(reason) if is_own => Some(Instruction::Failed(format!(
-                                "bulin may not write to this folder ({reason}), so it stops \
-                                 writing its own files there."
-                            ))),
+                            Error::Denied(_) if is_own && self.read_only => None,
+                            Error::Denied(reason) if is_own => {
+                                self.read_only = true;
+                                Some(Instruction::Failed(format!(
+                                    "bulin may not write to this folder ({reason}), so it stops \
+                                     writing its own files there."
+                                )))
+                            }
                             error => Some(Instruction::Failed(format!(
                                 "Could not save {path}: {error}"
                             ))),
