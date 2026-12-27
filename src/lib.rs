@@ -2229,6 +2229,20 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_save_doesnt_stop_bulins_own_files() {
+        let dir = folder();
+        let mut driver = Driver::new();
+        driver.enter(&dir);
+        driver.type_text("// edited\n");
+        driver.save();
+        refuse(&mut driver);
+
+        driver.explore(explorer::Message::SetMain(path("lib.wesl")));
+
+        assert_eq!(in_flight(&driver).unwrap().path, path(SETTINGS));
+    }
+
+    #[test]
     fn every_refused_creation_is_reported() {
         let dir = folder();
         let mut driver = Driver::new();
