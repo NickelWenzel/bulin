@@ -38,9 +38,9 @@ impl Application {
                 {
                     return Task::none();
                 }
-                let action =
-                    self.document
-                        .update(message, now, running(&mut self.analyzer), &self.settings);
+                let action = self
+                    .document
+                    .update(message, now, &mut self.analyzer, &self.settings);
                 let task = action.task.map(Message::Document);
                 match action.instruction {
                     Some(document::Instruction::Changed) => self.program_changed(),
@@ -127,7 +127,7 @@ impl Application {
                     message,
                     now,
                     &mut self.document,
-                    running(&mut self.analyzer),
+                    &mut self.analyzer,
                     &self.settings,
                     &mut self.notice,
                 );
@@ -188,7 +188,7 @@ impl Application {
                             let action = self.document.update(
                                 document::Message::SaveFile,
                                 now,
-                                running(&mut self.analyzer),
+                                &mut self.analyzer,
                                 &self.settings,
                             );
                             let mut tasks = vec![action.task.map(Message::Document)];
@@ -241,7 +241,7 @@ impl Application {
                         Answer::Reload,
                     ) => {
                         if let Mode::Folder(state) = &mut self.mode {
-                            state.reload(&path, &mut self.document, running(&mut self.analyzer));
+                            state.reload(&path, &mut self.document, &mut self.analyzer);
                         }
                         Task::none()
                     }
@@ -294,7 +294,7 @@ impl Application {
                 let Mode::Folder(state) = &mut self.mode else {
                     return task;
                 };
-                let action = state.release(&mut self.document, running(&mut self.analyzer));
+                let action = state.release(&mut self.document, &mut self.analyzer);
                 match action.instruction {
                     Some(folder::Instruction::Ask(prompt)) => self.raise(prompt),
                     Some(folder::Instruction::ProgramChanged) => self.program_changed(),
@@ -505,10 +505,10 @@ impl Application {
             Message::CloseRequested => self.ask(Pending::Quit, now),
             Message::Analyzer(generation, event) => {
                 // The client asserts an event is its own, and an event doesn't say whose it is.
-                if generation != self.generation {
+                if generation != self.analyzer.generation() {
                     return Task::none();
                 }
-                let action = self.document.lsp(running(&mut self.analyzer), event);
+                let action = self.document.lsp(&mut self.analyzer, event);
                 match action.instruction {
                     Some(document::Instruction::Changed) => self.program_changed(),
                     Some(document::Instruction::Save { .. })
@@ -607,19 +607,13 @@ impl Application {
         }
     }
 
-    /// Replaces the analyzer with one on `workspace`, numbered by the next session. The document
-    /// leaves the old one first, since an editor can't open on a new client while open on another.
-    /// Returns the new analyzer's events.
+    /// Restarts the analyzer on `workspace`, returning its events. The document leaves the old
+    /// server first, since an editor can't open on a new client while open on another.
     fn restart(&mut self, workspace: analyzer::Workspace) -> Task<Message> {
-        self.document.detach(running(&mut self.analyzer));
-        self.analyzer = None;
-
-        self.sessions += 1;
-        self.generation = self.sessions;
-        let (analyzer, events) = analyzer::Analyzer::start(workspace);
-        self.analyzer = Some(analyzer);
-        let (events, handle) =
-            Task::run(events, Message::Analyzer.with(self.generation)).abortable();
+        self.document.detach(&mut self.analyzer);
+        let events = self.analyzer.restart(workspace);
+        let generation = self.analyzer.generation();
+        let (events, handle) = Task::run(events, Message::Analyzer.with(generation)).abortable();
         self.analyzer_events = handle.abort_on_drop();
         events
     }
@@ -650,14 +644,15 @@ impl Application {
                     .fail("This folder has no main file. Set one in the explorer.".to_owned()),
             },
         }
-        running(&mut self.analyzer).set_uniforms(&core::program::uniforms_package(time, uniforms));
+        self.analyzer
+            .set_uniforms(&core::program::uniforms_package(time, uniforms));
     }
 
     /// Makes `project`, saved in `file` when it is, what the editor works on.
     pub(super) fn load(&mut self, file: Option<file::Name>, project: core::Project) {
-        self.document.detach(running(&mut self.analyzer));
+        self.document.detach(&mut self.analyzer);
         self.document = document::State::new(&project.shader, &self.settings);
-        self.document.attach(running(&mut self.analyzer));
+        self.document.attach(&mut self.analyzer);
         self.uniforms = uniforms::State::new(project.uniforms, project.clock);
         self.mode = Mode::Project {
             file,

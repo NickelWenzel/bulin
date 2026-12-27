@@ -44,7 +44,7 @@ impl Application {
         let header = row![
             container(menu_icon()).width(Fill),
             text(title),
-            container(text(self.document.status(self.analyzer.as_ref().expect(RUNNING))).size(14))
+            container(text(self.document.status(&self.analyzer)).size(14))
                 .width(Fill)
                 .align_right(Fill),
         ]

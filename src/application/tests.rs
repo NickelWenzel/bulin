@@ -499,14 +499,14 @@ fn write_queue_order_and_stale_results() {
             "wesl.toml",
         ]
     );
-    driver.scan(&a, 2);
+    driver.scan(&a, 1);
 
     driver.open(&b);
     assert_eq!(driver.pump(), [SETTINGS], "leaving a writes its settings");
     driver.settings(b.path());
-    assert_eq!(driver.app.sessions, 4);
+    assert_eq!(driver.app.sessions, 2);
     driver.update(Message::Folder(folder::Message::Wrote {
-        session: 2,
+        session: 1,
         path: path("main.wesl"),
         text: "late".to_owned(),
         expect: Expect::Anything,
@@ -516,11 +516,11 @@ fn write_queue_order_and_stale_results() {
         panic!("b is open");
     };
     assert!(state.in_flight().is_some(), "b's writes are untouched");
-    driver.scan(&a, 2);
+    driver.scan(&a, 1);
     assert_eq!(driver.app.document.content(), "", "a's scan is dropped");
 
     driver.pump();
-    driver.scan(&b, 4);
+    driver.scan(&b, 2);
     assert_eq!(driver.app.document.content(), MAIN);
 }
 
@@ -579,19 +579,57 @@ fn open_folder_a_twice_rescans_and_opens_main() {
     driver.open(&dir);
     driver.pump();
     driver.settings(dir.path());
-    assert_eq!(driver.app.sessions, 4);
+    assert_eq!(driver.app.sessions, 2);
     assert_eq!(driver.app.document.content(), "");
 
-    driver.scan(&dir, 2);
+    driver.scan(&dir, 1);
     assert_eq!(
         driver.app.document.content(),
         "",
         "the first opening's scan is dropped"
     );
     driver.pump();
-    driver.scan(&dir, 4);
+    driver.scan(&dir, 2);
     assert_eq!(driver.app.document.content(), MAIN);
     assert_eq!(driver.app.viewer.error(), None);
+}
+
+#[test]
+fn results_of_a_closed_folder_never_reach_a_later_opening() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    driver.update(Message::CloseFolder);
+    driver.pump();
+    assert!(!driver.is_folder());
+    driver.scan(&dir, 1);
+    assert_eq!(driver.app.document.content(), Project::untitled().shader);
+
+    driver.update(Message::Opener(folder::opener::Message::FolderPicked(
+        Some(dir.path().to_owned()),
+    )));
+    driver.update(Message::FolderSettings {
+        session: 1,
+        handle: folder::Handle::new(dir.path().to_owned()),
+        result: Err(folder::Error::Missing),
+    });
+    assert!(
+        !driver.is_folder(),
+        "the first opening's settings are dropped"
+    );
+    assert!(driver.app.is_loading);
+
+    driver.settings(dir.path());
+    assert!(driver.is_folder());
+    driver.pump();
+    driver.scan(&dir, 1);
+    assert_eq!(
+        driver.app.document.content(),
+        "",
+        "the first opening's scan is dropped"
+    );
+    driver.scan(&dir, 2);
+    assert_eq!(driver.app.document.content(), MAIN);
 }
 
 #[test]
@@ -1588,7 +1626,7 @@ fn folder_exits_queue_settings_before_the_drain() {
         assert_eq!(driver.pump(), [SETTINGS], "{exit:?}");
         assert!(driver.app.draining.is_none(), "{exit:?}");
         assert!(
-            !driver.is_folder() || driver.app.sessions == 3,
+            !driver.is_folder() || driver.app.sessions == 2,
             "the exit goes on: {exit:?}"
         );
         let saved = fs::read_to_string(dir.path().join(SETTINGS)).unwrap();
@@ -1641,7 +1679,7 @@ fn a_restart_drops_old_generations_without_panicking() {
     let dir = folder();
     let mut driver = Driver::new();
     driver.enter(&dir);
-    let stale = driver.app.generation;
+    let stale = driver.app.analyzer.generation();
     // Another client's event, which the running client would assert isn't its own.
     let (_other, mut other) = analyzer::Analyzer::start(analyzer::Workspace::Scratch);
     let event = driver.runtime.block_on(other.next()).unwrap();
@@ -1649,7 +1687,7 @@ fn a_restart_drops_old_generations_without_panicking() {
     driver.update(Message::CloseFolder);
     driver.pump();
     assert!(!driver.is_folder());
-    assert_ne!(driver.app.generation, stale);
+    assert_ne!(driver.app.analyzer.generation(), stale);
     let mut events =
         iced_runtime::task::into_stream(std::mem::replace(&mut driver.task, Task::none()))
             .expect("leaving the folder streams the scratch analyzer's events");
@@ -1658,10 +1696,7 @@ fn a_restart_drops_old_generations_without_panicking() {
     driver.type_text("@");
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let status = driver
-            .app
-            .document
-            .status(driver.app.analyzer.as_ref().unwrap());
+        let status = driver.app.document.status(&driver.app.analyzer);
         if status.starts_with(|c: char| c.is_ascii_digit()) && !status.starts_with("0 errors") {
             break;
         }

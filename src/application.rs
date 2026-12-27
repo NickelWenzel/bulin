@@ -19,12 +19,8 @@ use transition::Drain;
 const EDITOR: &str = "matcha-editor";
 
 pub struct Application {
-    /// The running language server. It is `None` only inside [`Application::restart`], so the old
-    /// server is gone before the next starts.
-    analyzer: Option<analyzer::Analyzer>,
-    /// Numbers the running analyzer, so events from an earlier one are dropped.
-    generation: u64,
-    /// Aborts the running analyzer's event stream when replaced.
+    analyzer: analyzer::Analyzer,
+    /// Aborts the running server's event stream when replaced.
     analyzer_events: task::Handle,
     document: document::State,
     uniforms: uniforms::State,
@@ -37,8 +33,7 @@ pub struct Application {
     prompt: Option<Prompt>,
     /// What runs once the saves it waits for are done.
     draining: Option<Drain>,
-    /// Counts folder openings and analyzer starts, numbering each so results meant for an earlier
-    /// one are dropped.
+    /// Counts folder openings, numbering each so results meant for an earlier one are dropped.
     sessions: u64,
     is_loading: bool,
     modal: Option<Modal>,
@@ -100,7 +95,7 @@ pub enum Message {
     ProjectSaved(Result<(file::Name, String, core::Uniforms), file::Error>),
     /// The user asked to close the window.
     CloseRequested,
-    /// An event of the analyzer with this generation.
+    /// An event of the analyzer's server with this generation.
     Analyzer(u64, lsp::client::Event),
     /// A key no widget took, which may be a shortcut bulin handles.
     KeyPressed {
@@ -127,7 +122,8 @@ impl Application {
     /// Starts on an untitled project with `settings` rather than the stored ones.
     fn with_settings(settings: core::Settings) -> (Self, Task<Message>) {
         let (mut analyzer, events) = analyzer::Analyzer::start(analyzer::Workspace::Scratch);
-        let (events, analyzer_events) = Task::run(events, Message::Analyzer.with(0)).abortable();
+        let (events, analyzer_events) =
+            Task::run(events, Message::Analyzer.with(analyzer.generation())).abortable();
         let project = core::Project::untitled();
         let mut document = document::State::new(&project.shader, &settings);
         document.attach(&mut analyzer);
@@ -141,8 +137,7 @@ impl Application {
         let viewer = viewer::State::new(&program);
 
         let application = Self {
-            analyzer: Some(analyzer),
-            generation: 0,
+            analyzer,
             analyzer_events: analyzer_events.abort_on_drop(),
             document,
             uniforms,
@@ -172,11 +167,3 @@ impl Application {
 
 /// Why an open, close or file action is refused while a folder's writes finish.
 const DRAINING: &str = "Wait until the folder's files are saved.";
-
-/// Why the analyzer is always there to use.
-const RUNNING: &str = "invariant: an analyzer runs except inside a restart";
-
-/// The running analyzer.
-fn running(analyzer: &mut Option<analyzer::Analyzer>) -> &mut analyzer::Analyzer {
-    analyzer.as_mut().expect(RUNNING)
-}
