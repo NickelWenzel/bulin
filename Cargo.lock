@@ -607,7 +607,6 @@ dependencies = [
  "tree-sitter-wesl",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "wasmtimer",
  "web-sys",
  "wgsl-analyzer",
  "zip",
