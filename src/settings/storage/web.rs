@@ -21,7 +21,7 @@ pub async fn save(settings: core::Settings) -> Result<(), Error> {
 
 /// Copies `localStorage["bulin.settings"]` to `bulin.settings.bak`, so writing new settings
 /// keeps the old.
-pub fn back_up() -> Result<(), Error> {
+pub async fn back_up() -> Result<(), Error> {
     let storage = storage()?;
     let json = storage
         .get_item("bulin.settings")

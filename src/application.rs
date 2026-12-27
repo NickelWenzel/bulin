@@ -41,13 +41,7 @@ pub struct Application {
     opening_folder: bool,
     modal: Option<Modal>,
     settings: core::Settings,
-    /// Whether the settings are being written.
-    saving_settings: bool,
-    /// Whether the settings changed during the write, so they need writing again.
-    settings_stale: bool,
-    /// Whether the stored settings couldn't be read, so they are backed up before the first
-    /// write replaces them.
-    settings_unreadable: bool,
+    settings_writer: settings::Writer,
     /// Why the last action failed or what it found, until the next one.
     notice: Option<String>,
 }
@@ -105,7 +99,7 @@ impl Application {
             Err(error) => {
                 let (mut application, task) = Self::with_settings(core::Settings::default());
                 application.notice = Some(format!("Could not load the settings: {error}"));
-                application.settings_unreadable = true;
+                application.settings_writer = settings::Writer::with_unreadable();
                 (application, task)
             }
         }
@@ -148,9 +142,7 @@ impl Application {
             opening_folder: false,
             modal: None,
             settings,
-            saving_settings: false,
-            settings_stale: false,
-            settings_unreadable: false,
+            settings_writer: settings::Writer::default(),
             notice: None,
         };
 

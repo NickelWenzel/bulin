@@ -17,6 +17,9 @@ pub enum Error {
     #[cfg(target_arch = "wasm32")]
     #[error("could not reach the browser's storage: {0}")]
     Storage(String),
+    /// The stored settings couldn't be backed up, so nothing replaced them.
+    #[error("could not back up the settings: {0}")]
+    BackUp(#[source] Box<Error>),
     #[error(transparent)]
     Invalid(#[from] core::settings::Error),
 }

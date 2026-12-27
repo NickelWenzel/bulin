@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use std::time::Duration;
-use std::{fs, thread};
+use std::{fs, io, thread};
 
 use iced::Task;
 use iced::advanced::subscription;
@@ -355,7 +355,7 @@ fn the_inlay_hints_shortcut_toggles_and_saves_them() {
     press_ctrl_alt(&mut app, "i", key::Code::KeyI);
 
     assert_eq!(app.settings.editor.inlay_hints, !shown);
-    assert!(app.saving_settings);
+    assert!(app.settings_writer.is_saving());
 }
 
 #[test]
@@ -400,7 +400,7 @@ fn a_chord_recorded_in_the_settings_is_bound_and_saved() {
         app.settings.keybindings.chords(command),
         ["ctrl+e".parse().unwrap()]
     );
-    assert!(app.saving_settings);
+    assert!(app.settings_writer.is_saving());
 }
 
 #[test]
@@ -424,7 +424,7 @@ fn cancelling_a_recording_keeps_the_binding_and_the_settings_open() {
         app.settings.keybindings,
         core::Settings::default().keybindings
     );
-    assert!(!app.saving_settings);
+    assert!(!app.settings_writer.is_saving());
 }
 
 #[test]
@@ -433,12 +433,38 @@ fn a_change_during_a_save_is_saved_after_it() {
 
     press_ctrl_alt(&mut app, "i", key::Code::KeyI);
     press_ctrl_alt(&mut app, "w", key::Code::KeyW);
-    assert!(app.saving_settings);
-    assert!(app.settings_stale);
+    assert!(app.settings_writer.is_saving());
+    assert!(app.settings_writer.is_stale());
 
     let _ = app.update(Message::SettingsSaved(Ok(())), Instant::now());
-    assert!(app.saving_settings);
-    assert!(!app.settings_stale);
+    assert!(app.settings_writer.is_saving());
+    assert!(!app.settings_writer.is_stale());
+}
+
+#[test]
+fn a_failed_settings_write_says_which_step_failed() {
+    let (mut app, _) = Application::with_settings(core::Settings::default());
+    app.settings_writer = settings::Writer::with_unreadable();
+    let error = settings::storage::Error::Io(Arc::new(io::Error::other("disk full")));
+
+    for (error, notice) in [
+        (
+            settings::storage::Error::BackUp(Box::new(error.clone())),
+            "Could not back up the settings: could not reach the settings file: disk full",
+        ),
+        (
+            error,
+            "Could not save the settings: could not reach the settings file: disk full",
+        ),
+    ] {
+        press_ctrl_alt(&mut app, "i", key::Code::KeyI);
+        assert!(app.settings_writer.is_saving(), "a change tries again");
+
+        let _ = app.update(Message::SettingsSaved(Err(error)), Instant::now());
+        assert_eq!(app.notice.as_deref(), Some(notice));
+        assert!(!app.settings_writer.is_saving());
+        assert!(app.settings_writer.backs_up());
+    }
 }
 
 #[test]
