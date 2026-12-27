@@ -210,8 +210,8 @@ pub enum Message {
 pub enum Instruction {
     /// Files the program may read changed: build and show it again.
     ProgramChanged,
-    /// Every queued write finished.
-    Drained,
+    /// An op of the queue failed, and why, for the user. What waits for the queue mustn't run.
+    Failed(String),
     /// Ask the user before going on. The folder leaves the document alone until it is released.
     Ask(Prompt),
 }
@@ -398,7 +398,7 @@ impl State {
 
     /// Applies `message`, which arrived at `now`. Opening a file replaces `document`, and changes
     /// on disk reach it by the rules for unsaved changes, asking the user when they would lose
-    /// some. `notice` receives what the user should know.
+    /// some. `notice` receives advice and the failures no queued op caused.
     pub fn update(
         &mut self,
         message: Message,
@@ -483,10 +483,14 @@ impl State {
             } => {
                 let next = self.queue.complete(result.is_ok());
                 let mut task = next.map_or_else(Task::none, |next| self.start(next));
-                let mut relevant = false;
-                let mut prompt = None;
+                // The write bulin makes on opening the folder. The user's save can look the same,
+                // but then the document has unsaved changes.
+                let creates_manifest = path == manifest()
+                    && expect == Expect::Missing
+                    && text == root_manifest()
+                    && !(is_open(document, &path) && document.is_dirty());
 
-                match result {
+                let instruction = match result {
                     Ok(changes) => {
                         // The mirror leaves out bulin's own files, which the analyzer still reads.
                         if is_skipped(&path) {
@@ -504,24 +508,27 @@ impl State {
                             .iter()
                             .for_each(|change| self.explorer.changed(change));
                         if self.scanned {
-                            let applied = self.apply(&changes, document, analyzer, notice);
-                            relevant = applied.0;
-                            task = Task::batch([task, applied.1]);
-                            prompt = applied.2;
+                            let (relevant, follow_up, prompt) =
+                                self.apply(&changes, document, analyzer, notice);
+                            task = Task::batch([task, follow_up]);
+                            settled(prompt, relevant)
+                        } else {
+                            None
                         }
                     }
                     // The folder has a manifest of its own.
-                    Err(Error::Conflict { .. }) if path == manifest() => {}
+                    Err(Error::Conflict { .. }) if creates_manifest => None,
                     Err(Error::Conflict { disk }) if is_open(document, &path) => {
                         let deleted = disk.is_none();
                         self.disk = Some((path.clone(), disk));
                         // While the user answers another question, the document stays dirty and
                         // is checked against storage once they have.
-                        prompt = self.ask(Prompt::Conflict { path, deleted });
+                        self.ask(Prompt::Conflict { path, deleted })
+                            .map(Instruction::Ask)
                     }
                     // Only a new file expects none, so this one was made in the meantime.
                     Err(Error::Conflict { disk: Some(_) }) if expect == Expect::Missing => {
-                        *notice = Some(format!("{path} already exists."));
+                        Some(Instruction::Failed(format!("{path} already exists.")))
                     }
                     Err(Error::Conflict { disk }) => {
                         let what = if disk.is_none() {
@@ -529,24 +536,31 @@ impl State {
                         } else {
                             "changed"
                         };
-                        *notice = Some(format!("{path} {what} on disk, so it wasn't saved."));
+                        Some(Instruction::Failed(format!(
+                            "{path} {what} on disk, so it wasn't saved."
+                        )))
                     }
-                    Err(Error::Denied(reason)) => {
-                        if !self.read_only {
-                            self.read_only = true;
-                            *notice = Some(format!(
+                    Err(error) => {
+                        let was_read_only = self.read_only;
+                        self.read_only |= matches!(error, Error::Denied(_));
+                        let is_own = creates_manifest
+                            || path.as_str() == SETTINGS
+                            || generated("").iter().any(|(own, _)| *own == path);
+                        match error {
+                            // Said once: the folder can still be left without these files.
+                            Error::Denied(_) if is_own && was_read_only => None,
+                            Error::Denied(reason) if is_own => Some(Instruction::Failed(format!(
                                 "bulin may not write to this folder ({reason}), so it stops \
                                  writing its own files there."
-                            ));
+                            ))),
+                            error => Some(Instruction::Failed(format!(
+                                "Could not save {path}: {error}"
+                            ))),
                         }
                     }
-                    Err(error) => *notice = Some(format!("Could not save {path}: {error}")),
-                }
+                };
 
-                Action {
-                    instruction: self.settled(prompt, relevant),
-                    task,
-                }
+                Action { instruction, task }
             }
             Message::Read { path, result, .. } => {
                 if !is_open(document, &path) {
@@ -637,25 +651,26 @@ impl State {
             Message::DirCreated { path, result, .. } => {
                 let next = self.queue.complete(result.is_ok());
                 let task = next.map_or_else(Task::none, |next| self.start(next));
-                match result {
-                    Ok(()) => self.explorer.created(path, Kind::Dir),
-                    Err(error) => *notice = Some(format!("Could not create {path}: {error}")),
-                }
-                Action {
-                    instruction: self.queue.is_empty().then_some(Instruction::Drained),
-                    task,
-                }
+                let instruction = match result {
+                    Ok(()) => {
+                        self.explorer.created(path, Kind::Dir);
+                        None
+                    }
+                    Err(error) => Some(Instruction::Failed(format!(
+                        "Could not create {path}: {error}"
+                    ))),
+                };
+                Action { instruction, task }
             }
             Message::Renamed {
                 from, to, result, ..
             } => {
                 let next = self.queue.complete(result.is_ok());
                 let mut tasks = vec![next.map_or_else(Task::none, |next| self.start(next))];
-                let mut relevant = false;
-                let mut prompt = None;
-
-                match result {
+                let instruction = match result {
                     Ok(changes) => {
+                        let mut relevant = false;
+                        let mut prompt = None;
                         // The document moves first, so the path it leaves doesn't read as its
                         // file deleted under it.
                         document.moved(&from, &to, analyzer);
@@ -685,23 +700,25 @@ impl State {
                             tasks.push(self.persist());
                             relevant = true;
                         }
+                        settled(prompt, relevant)
                     }
-                    Err(error) => *notice = Some(format!("Could not rename {from}: {error}")),
-                }
+                    Err(error) => Some(Instruction::Failed(format!(
+                        "Could not rename {from}: {error}"
+                    ))),
+                };
 
                 Action {
-                    instruction: self.settled(prompt, relevant),
+                    instruction,
                     task: Task::batch(tasks),
                 }
             }
             Message::Removed { path, result, .. } => {
                 let next = self.queue.complete(result.is_ok());
                 let mut tasks = vec![next.map_or_else(Task::none, |next| self.start(next))];
-                let mut relevant = false;
-                let mut prompt = None;
-
-                match result {
+                let instruction = match result {
                     Ok(changes) => {
+                        let mut relevant = false;
+                        let mut prompt = None;
                         // The user confirmed the delete, so the document goes with its file,
                         // unsaved changes included.
                         if let document::Location::Folder(open) = document.location()
@@ -730,12 +747,15 @@ impl State {
                             tasks.push(self.persist());
                             relevant = true;
                         }
+                        settled(prompt, relevant)
                     }
-                    Err(error) => *notice = Some(format!("Could not delete {path}: {error}")),
-                }
+                    Err(error) => Some(Instruction::Failed(format!(
+                        "Could not delete {path}: {error}"
+                    ))),
+                };
 
                 Action {
-                    instruction: self.settled(prompt, relevant),
+                    instruction,
                     task: Task::batch(tasks),
                 }
             }
@@ -811,21 +831,20 @@ impl State {
     }
 
     /// Queues the user's save of `path` with `text`, which was `base` when last loaded or saved.
-    /// Refused with a `notice` once the folder is gone.
+    /// Refused once the folder is gone, with why, for the user.
     pub fn save(
         &mut self,
         path: Path,
         text: String,
         base: Option<String>,
-        notice: &mut Option<String>,
-    ) -> Task<Message> {
+    ) -> Result<Task<Message>, String> {
         if self.gone {
-            *notice = Some(format!("{path} can't be saved: the folder is gone."));
-            return Task::none();
+            return Err(format!("{path} can't be saved: the folder is gone."));
         }
-        self.queue
+        Ok(self
+            .queue
             .save(self.handle.clone(), path, text, base)
-            .map_or_else(Task::none, |next| self.start(next))
+            .map_or_else(Task::none, |next| self.start(next)))
     }
 
     /// Deletes the folder file or directory `path`, which the user confirmed, unless the folder is
@@ -1160,18 +1179,6 @@ impl State {
         }
     }
 
-    /// What a completion tells the App: the question it raises, else whether the program may read
-    /// a changed file, else whether every op finished.
-    fn settled(&self, prompt: Option<Prompt>, relevant: bool) -> Option<Instruction> {
-        if let Some(prompt) = prompt {
-            Some(Instruction::Ask(prompt))
-        } else if relevant {
-            Some(Instruction::ProgramChanged)
-        } else {
-            self.queue.is_empty().then_some(Instruction::Drained)
-        }
-    }
-
     /// `prompt`, holding the document until the user answers, unless they answer another question
     /// already.
     fn ask(&mut self, prompt: Prompt) -> Option<Prompt> {
@@ -1337,6 +1344,14 @@ pub fn watch(session: u64, handle: &Handle) -> Subscription<(u64, Watched)> {
 /// the folder would lose.
 pub fn unsaved(document: &document::State) -> bool {
     matches!(document.location(), document::Location::Folder(_)) && document.is_dirty()
+}
+
+/// What an op that succeeded tells the App: the question it raises, else whether the program may
+/// read a changed file.
+fn settled(prompt: Option<Prompt>, relevant: bool) -> Option<Instruction> {
+    prompt
+        .map(Instruction::Ask)
+        .or_else(|| relevant.then_some(Instruction::ProgramChanged))
 }
 
 /// Whether `document` is the folder file `path`.
@@ -1520,18 +1535,23 @@ mod tests {
             let Some(document::Instruction::Save { path, text, base }) = action.instruction else {
                 panic!("a folder file saves through the folder");
             };
-            let _ = self.state.save(path, text.clone(), base, &mut self.notice);
+            let _ = self.state.save(path, text.clone(), base).unwrap();
             text
         }
 
-        fn wrote(&mut self, file: &str, text: &str, result: Result<Vec<Change>, Error>) {
-            let _ = self.update(Message::Wrote {
+        fn wrote(
+            &mut self,
+            file: &str,
+            text: &str,
+            result: Result<Vec<Change>, Error>,
+        ) -> Option<Instruction> {
+            self.update(Message::Wrote {
                 session: 1,
                 path: path(file),
                 text: text.to_owned(),
                 expect: Expect::Anything,
                 result,
-            });
+            })
         }
     }
 
@@ -1822,12 +1842,17 @@ mod tests {
         let mut open = Open::new(&[("main.wesl", "a")]);
         let _ = open.state.layout_changed(&Uniforms::default(), None);
         let refused = written(open.state.in_flight().cloned());
-        open.wrote(
+        let instruction = open.wrote(
             refused.path.as_str(),
             &refused.text,
             Err(Error::Denied("read-only".to_owned())),
         );
-        assert!(open.notice.take().is_some());
+        assert!(matches!(
+            instruction,
+            Some(Instruction::Failed(reason))
+                if reason.starts_with("bulin may not write to this folder (read-only)")
+        ));
+        assert_eq!(open.notice, None);
         while open.state.queue.complete(true).is_some() {}
 
         let _ = open.state.layout_changed(&Uniforms::default(), None);
