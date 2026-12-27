@@ -3,7 +3,7 @@ use std::sync::Arc;
 use iced::Task;
 use iced::time::Instant;
 
-use super::{Application, DRAINING, Message, Mode, running};
+use super::{Application, DRAINING, Message, Mode};
 use crate::core::folder::same_text;
 use crate::prompt::Prompt;
 use crate::{core, document, file, folder};
@@ -165,7 +165,7 @@ impl Application {
             let action = self.document.update(
                 document::Message::SaveFile,
                 now,
-                running(&mut self.analyzer),
+                &mut self.analyzer,
                 &self.settings,
             );
             return action.task.map(Message::Document);
@@ -235,12 +235,7 @@ impl Application {
             }
             Pending::OpenDocument(path) => match &mut self.mode {
                 Mode::Folder(state) => state
-                    .open(
-                        path,
-                        &mut self.document,
-                        running(&mut self.analyzer),
-                        &self.settings,
-                    )
+                    .open(path, &mut self.document, &mut self.analyzer, &self.settings)
                     .map(Message::Folder),
                 Mode::Project { .. } => Task::none(),
             },
@@ -255,9 +250,9 @@ impl Application {
                 } else {
                     document::Message::NewFile
                 };
-                let action =
-                    self.document
-                        .update(message, now, running(&mut self.analyzer), &self.settings);
+                let action = self
+                    .document
+                    .update(message, now, &mut self.analyzer, &self.settings);
                 if matches!(action.instruction, Some(document::Instruction::Changed)) {
                     self.program_changed();
                 }

@@ -67,6 +67,8 @@ pub struct Analyzer {
     /// lets it go.
     client: Client,
     link: Link,
+    /// Counts the restarts before this server, so its events can be told from an earlier one's.
+    generation: u64,
     root: Uri,
     /// The uniforms package's module, open on the server but never shown.
     uniforms: CodeEditor,
@@ -87,6 +89,7 @@ impl Analyzer {
         let mut analyzer = Self {
             client,
             link,
+            generation: 0,
             root,
             uniforms: CodeEditor::new(""),
             pending: Vec::new(),
@@ -95,6 +98,19 @@ impl Analyzer {
         analyzer.link.flush();
 
         (analyzer, events)
+    }
+
+    /// Replaces the server with one of the next generation on `workspace`, returning the stream of
+    /// its events. Every editor must be detached first, since it can't attach to the new server
+    /// while attached to this one.
+    pub fn restart(&mut self, workspace: Workspace) -> Events {
+        let (mut next, events) = Self::start(workspace);
+        next.generation = self.generation + 1;
+        // The old server is dropped after the new one started. Natively each has a thread and a
+        // connection of its own. On the web a new link ends the old worker, and dropping the old
+        // link then stops nothing.
+        *self = next;
+        events
     }
 
     /// Makes `package` the uniforms package shaders import, if it changed.
@@ -155,6 +171,11 @@ impl Analyzer {
             | client::Status::Restarting { .. } => {}
             client::Status::Stopped(_) => self.pending.clear(),
         }
+    }
+
+    /// Numbers the running server among those this analyzer started, the first being 0.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub fn status(&self) -> &client::Status {
