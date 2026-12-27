@@ -26,6 +26,16 @@ impl Application {
             _ => None,
         });
 
+        // The editor captures keys while it holds focus, so whether one was captured is ignored.
+        let save = event::listen_with(|event, _status, _window| match event {
+            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
+                if modifiers.command() && key.as_ref() == keyboard::Key::Character("s") =>
+            {
+                Some(Message::Save)
+            }
+            _ => None,
+        });
+
         let shortcuts = keyboard::listen().filter_map(|event| match event {
             keyboard::Event::KeyPressed {
                 key,
@@ -47,6 +57,7 @@ impl Application {
 
         Subscription::batch([
             self.document.subscription().map(Message::Document),
+            save,
             self.uniforms.subscription().map(Message::Uniforms),
             folder,
             escape,

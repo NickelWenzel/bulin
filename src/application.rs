@@ -70,6 +70,8 @@ pub enum Mode {
 #[derive(Debug, Clone)]
 pub enum Message {
     Document(document::Message),
+    /// Save the document, which Ctrl+S and the menu ask for.
+    Save,
     Uniforms(uniforms::Message),
     Layout(layout::Message),
     Folder(folder::Message),
