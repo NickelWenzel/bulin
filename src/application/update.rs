@@ -7,13 +7,6 @@ use crate::action::Action;
 
 impl Application {
     pub fn update(&mut self, message: Message, now: Instant) -> Task<Message> {
-        let task = self.react(message, now);
-        file::warn_on_unload(self.is_dirty());
-        task
-    }
-
-    /// Applies `message`, the part of [`Application::update`] each message differs in.
-    fn react(&mut self, message: Message, now: Instant) -> Task<Message> {
         match message {
             Message::Document(message) => {
                 let action = self

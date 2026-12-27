@@ -5,14 +5,21 @@ use super::*;
 
 impl Application {
     pub fn subscription(&self) -> Subscription<Message> {
+        let unload_warning = if self.is_dirty() {
+            file::warn_on_unload()
+        } else {
+            Subscription::none()
+        };
+
         // The chord being recorded must reach no shortcut, no editor and not the Escape that
-        // closes the modal. The clock takes no keys, so the preview keeps running.
+        // closes the modal. The clock and the unload warning take no keys, so they keep running.
         if let Some(Modal::Settings(state)) = &self.modal
             && state.is_recording()
         {
             return Subscription::batch([
                 state.subscription().map(Message::Settings),
                 self.uniforms.subscription().map(Message::Uniforms),
+                unload_warning,
             ]);
         }
 
@@ -60,6 +67,7 @@ impl Application {
             save,
             self.uniforms.subscription().map(Message::Uniforms),
             folder,
+            unload_warning,
             escape,
             shortcuts,
             window::close_requests().map(|_| Message::CloseRequested),

@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use iced::Subscription;
+
 use super::Error;
 use crate::core::library;
 
@@ -77,7 +79,9 @@ pub async fn save_project(path: Option<Name>, json: String) -> Result<Name, Erro
 }
 
 /// Nothing: closing the window asks first through its close request.
-pub fn warn_on_unload(_dirty: bool) {}
+pub fn warn_on_unload<Message>() -> Subscription<Message> {
+    Subscription::none()
+}
 
 #[cfg(test)]
 mod tests {

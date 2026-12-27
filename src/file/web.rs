@@ -1,7 +1,8 @@
-use std::cell::{Cell, OnceCell};
 use std::io;
 use std::sync::Arc;
 
+use iced::Subscription;
+use iced::futures::{future, stream};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::BeforeUnloadEvent;
@@ -16,6 +17,23 @@ use crate::folder;
 pub enum Name {
     Library { id: library::Id, name: String },
     Upload(String),
+}
+
+/// The page's `beforeunload` listener, which has the browser warn until it is dropped.
+struct Listener(Closure<dyn FnMut(BeforeUnloadEvent)>);
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let removed = web_sys::window().map(|window| {
+            window.remove_event_listener_with_callback(
+                "beforeunload",
+                self.0.as_ref().unchecked_ref(),
+            )
+        });
+        if let Some(Err(error)) = removed {
+            tracing::warn!("the page still warns before it closes: {error:?}");
+        }
+    }
 }
 
 impl Name {
@@ -39,6 +57,23 @@ impl Name {
         match self {
             Self::Library { name, .. } | Self::Upload(name) => name,
         }
+    }
+}
+
+impl Listener {
+    fn new() -> Self {
+        let warn = Closure::<dyn FnMut(BeforeUnloadEvent)>::new(|event: BeforeUnloadEvent| {
+            event.prevent_default();
+            // Some browsers warn only when the event has a return value.
+            event.set_return_value("");
+        });
+        let added = web_sys::window().map(|window| {
+            window.add_event_listener_with_callback("beforeunload", warn.as_ref().unchecked_ref())
+        });
+        if let Some(Err(error)) = added {
+            tracing::warn!("the page can't warn before it closes: {error:?}");
+        }
+        Self(warn)
     }
 }
 
@@ -121,36 +156,15 @@ fn ask_name(suggested: &str) -> Result<String, Error> {
         .ok_or(Error::DialogClosed)
 }
 
-thread_local! {
-    /// Whether leaving the page would lose unsaved changes.
-    static DIRTY: Cell<bool> = const { Cell::new(false) };
-    /// The page's `beforeunload` listener, kept for as long as the page.
-    static LISTENER: OnceCell<Closure<dyn FnMut(BeforeUnloadEvent)>> = const { OnceCell::new() };
-}
-
-/// Has the browser warn before the page closes or reloads while `dirty`.
-pub fn warn_on_unload(dirty: bool) {
-    DIRTY.set(dirty);
-    LISTENER.with(|listener| {
-        listener.get_or_init(|| {
-            let listener =
-                Closure::<dyn FnMut(BeforeUnloadEvent)>::new(|event: BeforeUnloadEvent| {
-                    if DIRTY.get() {
-                        event.prevent_default();
-                        // Some browsers warn only when the event has a return value.
-                        event.set_return_value("");
-                    }
-                });
-            let added = web_sys::window().map(|window| {
-                window.add_event_listener_with_callback(
-                    "beforeunload",
-                    listener.as_ref().unchecked_ref(),
-                )
-            });
-            if let Some(Err(error)) = added {
-                tracing::warn!("the page can't warn before it closes: {error:?}");
-            }
-            listener
-        });
-    });
+/// Has the browser warn before the page closes or reloads for as long as the subscription lives. It
+/// sends no messages.
+pub fn warn_on_unload<Message: 'static>() -> Subscription<Message> {
+    Subscription::run(|| {
+        // Made here and not in the stream, so the page warns before the stream is first polled.
+        let listener = Listener::new();
+        stream::once(async move {
+            let _listener = listener;
+            future::pending().await
+        })
+    })
 }
