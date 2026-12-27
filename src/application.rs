@@ -125,8 +125,13 @@ impl Application {
         let (events, analyzer_events) =
             Task::run(events, Message::Analyzer.with(analyzer.generation())).abortable();
         let project = core::Project::untitled();
-        let mut document = document::State::new(&project.shader, &settings);
-        document.attach(&mut analyzer);
+        let mut document = document::State::new(&settings);
+        document.open(
+            document::Location::Untitled,
+            &project.shader,
+            &mut analyzer,
+            &settings,
+        );
         let uniforms = uniforms::State::new(project.uniforms, project.clock);
         let program = core::Program::project(
             document.content(),

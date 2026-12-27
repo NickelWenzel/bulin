@@ -726,8 +726,7 @@ impl State {
                         if let document::Location::Folder(open) = document.location()
                             && within(open, &path)
                         {
-                            document.detach(analyzer);
-                            *document = document::State::new("", settings);
+                            document.close(analyzer, settings);
                             self.disk = None;
                         }
                         changes
@@ -1200,8 +1199,7 @@ impl State {
         }
     }
 
-    /// Replaces `document` with the folder file `path` holding `text`. A new editor, unlike loading
-    /// the text into the old one, leaves nothing for Undo to bring back from the previous file.
+    /// Replaces `document` with the folder file `path` holding `text`.
     fn show(
         &mut self,
         document: &mut document::State,
@@ -1211,9 +1209,7 @@ impl State {
         settings: &core::Settings,
     ) {
         self.disk = None;
-        document.detach(analyzer);
-        *document = document::State::folder(path, text, settings);
-        document.attach(analyzer);
+        document.open(document::Location::Folder(path), text, analyzer, settings);
     }
 
     /// Whether the program may read the file `path`, which changed.
@@ -1462,7 +1458,7 @@ mod tests {
             let (analyzer, events) = Analyzer::start(Workspace::Scratch);
             let mut open = Self {
                 state,
-                document: document::State::new("", &core::Settings::default()),
+                document: document::State::new(&core::Settings::default()),
                 analyzer,
                 _events: events,
                 notice: None,
@@ -1633,7 +1629,12 @@ mod tests {
         let mut open = Open::new(&[("main.wesl", "a")]);
         open.type_text("x");
         let text = open.save();
-        open.document = document::State::new("elsewhere", &core::Settings::default());
+        open.document.open(
+            document::Location::Untitled,
+            "elsewhere",
+            &mut open.analyzer,
+            &core::Settings::default(),
+        );
 
         let changes = vec![changed("main.wesl", Some(&text))];
         let _ = open.update(Message::Wrote {
@@ -1877,7 +1878,7 @@ mod tests {
         let settings = Settings::new(Some(path("main.wesl")), Uniforms::default(), None);
         let (mut state, _) = State::new(handle(), 1, settings, false);
         let (mut analyzer, _events) = Analyzer::start(Workspace::Scratch);
-        let mut document = document::State::new("", &core::Settings::default());
+        let mut document = document::State::new(&core::Settings::default());
         let mut notice = None;
         let mut update = |state: &mut State, message| {
             state
