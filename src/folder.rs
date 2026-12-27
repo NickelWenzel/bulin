@@ -31,6 +31,7 @@ pub use web::{Handle, create_dir, read, remove, rename, scan, scan_dir, write};
 
 use crate::action::Action;
 use crate::analyzer::Analyzer;
+use crate::application::Pending;
 use crate::core::folder::{
     Change, DEPENDENCY_LINES, Effect, Entry, Expect, Kind, MANIFEST, Mirror, Path, SETTINGS,
     Settings, declares_dependencies, generated, is_shader, is_skipped, package_root, root_manifest,
@@ -39,7 +40,7 @@ use crate::core::folder::{
 use crate::core::program::{self, Module, Program};
 use crate::core::{self, Clock, Uniforms};
 use crate::prompt::Prompt;
-use crate::{Pending, document, explorer};
+use crate::{document, explorer};
 
 /// Why storage couldn't read or write a file. It holds only text, so the messages carrying it can
 /// cross threads.
