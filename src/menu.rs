@@ -34,7 +34,7 @@ pub fn view(mode: &Mode, find: bool) -> Element<'static, Message> {
         menu_item("Settings", Some(Message::Settings)),
     ];
     let items = match mode {
-        Mode::Project { .. } => column![
+        Mode::Project(_) => column![
             menu_item("Open File", Some(Message::OpenFile)),
             menu_item("New File", Some(Message::NewFile)),
             menu_item("Save File", Some(Message::SaveFile)),

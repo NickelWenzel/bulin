@@ -52,7 +52,7 @@ impl Application {
         });
         let folder = match &self.mode {
             Mode::Folder(state) => state.subscription().map(Message::Folder),
-            Mode::Project { .. } => Subscription::none(),
+            Mode::Project(_) => Subscription::none(),
         };
 
         Subscription::batch([

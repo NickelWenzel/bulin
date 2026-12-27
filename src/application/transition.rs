@@ -3,9 +3,8 @@ use std::sync::Arc;
 use iced::Task;
 
 use super::{Application, DRAINING, Message, Mode};
-use crate::core::folder::same_text;
 use crate::prompt::Prompt;
-use crate::{core, document, file, folder};
+use crate::{core, document, file, folder, project};
 
 /// What the user asked for that waits for an answer or for saves to finish.
 pub enum Pending {
@@ -66,9 +65,17 @@ impl Pending {
 impl Application {
     /// Why a file action can't run now, if it can't.
     pub(super) fn busy(&self) -> Option<Busy> {
+        let is_saving_project = match &self.mode {
+            Mode::Project(state) => state.is_saving(),
+            Mode::Folder(_) => false,
+        };
         if self.prompt.is_some() {
             Some(Busy::Prompt)
-        } else if self.is_loading || self.document.is_loading() || self.opener.is_busy() {
+        } else if self.opening_folder
+            || is_saving_project
+            || self.document.is_loading()
+            || self.opener.is_busy()
+        {
             Some(Busy::Dialog)
         } else if self.draining.is_some() {
             Some(Busy::Draining)
@@ -93,19 +100,8 @@ impl Application {
     /// Whether anything has unsaved changes: the project or its file, or the folder's document.
     pub(super) fn is_dirty(&self) -> bool {
         match &self.mode {
-            Mode::Project { .. } => self.is_project_dirty() || self.is_file_dirty(),
+            Mode::Project(state) => state.is_dirty() || self.is_file_dirty(),
             Mode::Folder(_) => folder::unsaved(&self.document),
-        }
-    }
-
-    /// Whether the project's shader, uniforms or clock changed since it was last loaded or saved,
-    /// whatever file the document is.
-    pub(super) fn is_project_dirty(&self) -> bool {
-        match &self.mode {
-            Mode::Project { dirty, text, .. } => {
-                *dirty || !same_text(text, &self.document.content())
-            }
-            Mode::Folder(_) => false,
         }
     }
 
@@ -143,7 +139,7 @@ impl Application {
             Mode::Folder(state) if then.leaves() => state
                 .leave(self.uniforms.uniforms(), self.uniforms.clock())
                 .map(Message::Folder),
-            Mode::Folder(_) | Mode::Project { .. } => return self.run(then),
+            Mode::Folder(_) | Mode::Project(_) => return self.run(then),
         };
         self.draining = Some(Drain {
             then,
@@ -163,15 +159,22 @@ impl Application {
             // Straight to the document: draining would refuse its save.
             return self.document.save().task.map(Message::Document);
         }
-        if let Mode::Project { file, .. } = &self.mode
-            && self.is_project_dirty()
+        if let Mode::Project(state) = &mut self.mode
+            && state.is_dirty()
         {
-            let file = file.clone();
             self.draining = Some(Drain {
                 then,
                 step: Step::Project,
             });
-            return self.save_project(file);
+            self.notice = None;
+            return state
+                .save(
+                    project::Target::File,
+                    self.document.content(),
+                    self.uniforms.uniforms().clone(),
+                    self.uniforms.clock(),
+                )
+                .map(Message::Project);
         }
         self.start(then)
     }
@@ -197,7 +200,7 @@ impl Application {
         match then {
             Pending::OpenFolder(handle) => {
                 self.sessions += 1;
-                self.is_loading = true;
+                self.opening_folder = true;
                 let session = self.sessions;
                 let settings = core::folder::Path::new(core::folder::SETTINGS)
                     .expect("invariant: the settings path is valid");
@@ -230,7 +233,7 @@ impl Application {
                 Mode::Folder(state) => state
                     .open(path, &mut self.document, &mut self.analyzer, &self.settings)
                     .map(Message::Folder),
-                Mode::Project { .. } => Task::none(),
+                Mode::Project(_) => Task::none(),
             },
             Pending::NewProject => {
                 self.notice = None;

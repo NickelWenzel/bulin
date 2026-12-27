@@ -351,6 +351,21 @@ impl Message {
             message: uniform::Message::Set(value),
         }
     }
+
+    /// Pauses or starts the clock, as its button does.
+    pub fn toggle_clock() -> Self {
+        Message::Clock(clock::Message::Toggle)
+    }
+
+    /// Sets the clock back to zero, as its button does.
+    pub fn reset_clock() -> Self {
+        Message::Clock(clock::Message::Reset)
+    }
+
+    /// Lets the running clock follow time to `now`.
+    pub fn tick(now: iced::time::Instant) -> Self {
+        Message::Clock(clock::Message::Tick(now))
+    }
 }
 
 #[cfg(test)]
