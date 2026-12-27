@@ -3,7 +3,7 @@
 use iced::Element;
 use iced::widget::{button, column, container, row, text};
 
-use crate::Pending;
+use crate::application::Pending;
 use crate::core::folder::Path;
 
 /// A question the user answers before bulin goes on.

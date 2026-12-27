@@ -1,7 +1,7 @@
 use iced::widget::{Button, button, column, container, rule, text};
 use iced::{Element, Length};
 
-use crate::Mode;
+use crate::application::Mode;
 
 #[derive(Debug, Clone)]
 pub enum Message {

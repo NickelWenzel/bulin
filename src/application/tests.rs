@@ -1,0 +1,1917 @@
+use std::sync::Arc;
+use std::time::Duration;
+use std::{fs, thread};
+
+use iced::Task;
+use iced::advanced::widget::{Tree, tree};
+use iced::futures::{FutureExt, StreamExt};
+use iced::keyboard::{Key, Modifiers, key};
+use iced::time::Instant;
+
+use tempfile::TempDir;
+
+use super::transition::Step;
+use super::{
+    Application, DRAINING, Drain, Message, Modal, Mode, Pending, analyzer, document, folder,
+    uniforms,
+};
+use crate::core;
+use crate::core::folder::{Change, Entry, Expect, Kind, Path, SETTINGS, Settings};
+use crate::core::uniform::Type;
+use crate::core::{Project, Uniforms};
+use crate::explorer;
+use crate::file;
+use crate::menu;
+use crate::prompt::{Answer, Prompt};
+use crate::settings;
+
+const MAIN: &str = "import package::lib::shade;\n\
+    fn mainBulin(pixel: bulin::Pixel) -> vec4<f32> {\n\
+        return shade(pixel.uv);\n\
+    }\n";
+const LIB: &str = "fn shade(uv: vec2<f32>) -> vec4<f32> {\n\
+        return vec4<f32>(uv, 0.0, 1.0);\n\
+    }\n";
+const OTHER: &str = "fn unused() -> f32 {\n    return 1.0;\n}\n";
+
+fn path(text: &str) -> Path {
+    Path::new(text).unwrap()
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+}
+
+/// A folder whose main file imports `lib.wesl`, next to `other.wesl`.
+fn folder() -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = Settings::new(Some(path("main.wesl")), Uniforms::default(), None);
+    fs::create_dir(dir.path().join(".bulin")).unwrap();
+    for (file, text) in [
+        ("main.wesl", MAIN),
+        ("lib.wesl", LIB),
+        ("other.wesl", OTHER),
+        (SETTINGS, &settings.to_json()),
+    ] {
+        fs::write(dir.path().join(file), text).unwrap();
+    }
+    dir
+}
+
+/// Drives the app the way the runtime would, running tasks through the storage functions.
+struct Driver {
+    app: Application,
+    runtime: tokio::runtime::Runtime,
+    /// The task the last update returned, which the driver doesn't run.
+    task: Task<Message>,
+}
+
+impl Driver {
+    fn new() -> Self {
+        Self {
+            app: Application::new().0,
+            runtime: runtime(),
+            task: Task::none(),
+        }
+    }
+
+    fn update(&mut self, message: Message) {
+        self.task = self.app.update(message, Instant::now());
+    }
+
+    /// Picks the folder at `dir` and, once the app reads its settings, hands them over.
+    fn open(&mut self, dir: &TempDir) {
+        let root = dir.path().to_owned();
+        self.update(Message::Opener(folder::opener::Message::FolderPicked(
+            Some(root.clone()),
+        )));
+        // Only a pick that isn't refused or waiting for the queue reads the settings.
+        if self.app.draining.is_some() || !self.app.is_loading {
+            return;
+        }
+        self.settings(&root);
+    }
+
+    /// Reads the settings of the folder at `root`, as opening it does.
+    fn settings(&mut self, root: &std::path::Path) {
+        let handle = folder::Handle::new(root.to_owned());
+        let result = self
+            .runtime
+            .block_on(folder::read(handle.clone(), path(SETTINGS)));
+        self.update(Message::FolderSettings {
+            session: self.app.sessions,
+            handle,
+            result,
+        });
+    }
+
+    /// Runs the folder's ops until none is left, returning the path each one wrote, created,
+    /// moved or removed.
+    fn pump(&mut self) -> Vec<String> {
+        let mut done = Vec::new();
+        loop {
+            let Mode::Folder(state) = &self.app.mode else {
+                return done;
+            };
+            let Some(op) = state.in_flight().cloned() else {
+                return done;
+            };
+            let session = self.app.sessions;
+            let message = match op {
+                folder::Op::Write(write) => {
+                    done.push(write.path.as_str().to_owned());
+                    let result = self.runtime.block_on(folder::write(
+                        write.handle,
+                        write.path.clone(),
+                        write.text.clone(),
+                        write.expect.clone(),
+                    ));
+                    folder::Message::Wrote {
+                        session,
+                        path: write.path,
+                        text: write.text,
+                        expect: write.expect,
+                        result,
+                    }
+                }
+                folder::Op::CreateDir { handle, path } => {
+                    done.push(path.as_str().to_owned());
+                    let result = self
+                        .runtime
+                        .block_on(folder::create_dir(handle, path.clone()));
+                    folder::Message::DirCreated {
+                        session,
+                        path,
+                        result,
+                    }
+                }
+                folder::Op::Rename { handle, from, to } => {
+                    done.push(from.as_str().to_owned());
+                    let result =
+                        self.runtime
+                            .block_on(folder::rename(handle, from.clone(), to.clone()));
+                    folder::Message::Renamed {
+                        session,
+                        from,
+                        to,
+                        result,
+                    }
+                }
+                folder::Op::Remove { handle, path } => {
+                    done.push(path.as_str().to_owned());
+                    let result = self.runtime.block_on(folder::remove(handle, path.clone()));
+                    folder::Message::Removed {
+                        session,
+                        path,
+                        result,
+                    }
+                }
+            };
+            self.update(Message::Folder(message));
+        }
+    }
+
+    /// Reports the files of `dir` that exist, as the watcher's scan does.
+    fn scan(&mut self, dir: &TempDir, session: u64) {
+        let scan = ["main.wesl", "lib.wesl", "other.wesl", "wesl.toml"]
+            .into_iter()
+            .filter_map(|file| {
+                let text = fs::read_to_string(dir.path().join(file)).ok()?;
+                Some((path(file), Some(text)))
+            })
+            .collect();
+        self.update(Message::Folder(folder::Message::Watched(
+            session,
+            folder::Watched::Scan(scan),
+        )));
+    }
+
+    fn changes(&mut self, changes: Vec<Change>) {
+        self.update(Message::Folder(folder::Message::Watched(
+            self.app.sessions,
+            folder::Watched::Changes(changes),
+        )));
+    }
+
+    /// Opens `dir` and runs its first writes and scan.
+    fn enter(&mut self, dir: &TempDir) {
+        self.open(dir);
+        self.pump();
+        self.scan(dir, self.app.sessions);
+    }
+
+    fn explore(&mut self, message: explorer::Message) {
+        self.update(Message::Folder(folder::Message::Explorer(message)));
+    }
+
+    fn type_text(&mut self, text: &str) {
+        for character in text.chars() {
+            self.update(Message::Document(document::Message::Editor(
+                matcha_iced::Event::Editor(matcha_iced::Action::Type(character)),
+            )));
+        }
+    }
+
+    fn save(&mut self) {
+        self.update(Message::Document(document::Message::SaveFile));
+    }
+
+    fn is_folder(&self) -> bool {
+        matches!(self.app.mode, Mode::Folder(_))
+    }
+
+    fn answer(&mut self, answer: Answer) {
+        self.update(Message::Prompt(answer));
+    }
+
+    /// Runs the last update's task to its end, returning the messages it produced.
+    fn outputs(&mut self) -> Vec<Message> {
+        let task = std::mem::replace(&mut self.task, Task::none());
+        let Some(stream) = iced_runtime::task::into_stream(task) else {
+            return Vec::new();
+        };
+        self.runtime.block_on(
+            stream
+                .filter_map(|action| async move {
+                    match action {
+                        iced_runtime::Action::Output(message) => Some(message),
+                        _ => None,
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether the last update's task exits the app.
+    fn exits(&mut self) -> bool {
+        let task = std::mem::replace(&mut self.task, Task::none());
+        let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+            return false;
+        };
+        while let Some(Some(action)) = stream.next().now_or_never() {
+            if matches!(action, iced_runtime::Action::Exit) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Presses Ctrl+Alt with the letter `c`, as no widget took it.
+fn press_ctrl_alt(app: &mut Application, c: &str, code: key::Code) {
+    let _ = app.update(
+        Message::KeyPressed {
+            key: Key::Character(c.into()),
+            physical: key::Physical::Code(code),
+            modifiers: Modifiers::CTRL | Modifiers::ALT,
+        },
+        Instant::now(),
+    );
+}
+
+fn changed(file: &str, text: &str) -> Change {
+    Change::Changed {
+        path: path(file),
+        text: Some(text.to_owned()),
+    }
+}
+
+/// The address of a node's widget state, which stays the same only while iced keeps it.
+fn state_address(tree: &Tree) -> Option<*const ()> {
+    match &tree.state {
+        tree::State::Some(state) => Some(&**state as *const _ as *const ()),
+        tree::State::None => None,
+    }
+}
+
+/// Whether showing `modal` over the content keeps the content's widget state.
+fn keeps_the_content_state(modal: Modal) -> bool {
+    let (mut app, _) = Application::with_settings(core::Settings::default());
+    let mut tree = Tree::empty();
+    tree.diff(&mut app.view());
+    let root = tree.tag;
+    let content = state_address(&tree.children[0]);
+
+    app.modal = Some(modal);
+    tree.diff(&mut app.view());
+
+    // A root of another kind would make iced rebuild the whole tree and drop its state.
+    tree.tag == root && content.is_some() && state_address(&tree.children[0]) == content
+}
+
+#[test]
+fn opening_the_menu_keeps_the_content_state() {
+    assert!(keeps_the_content_state(Modal::Menu));
+}
+
+#[test]
+fn opening_the_settings_keeps_the_content_state() {
+    assert!(keeps_the_content_state(Modal::Settings(
+        settings::State::new()
+    )));
+}
+
+#[test]
+fn a_shortcut_toggle_survives_a_change_in_the_open_settings() {
+    let (mut app, _) = Application::with_settings(core::Settings::default());
+    let _ = app.update(Message::Menu(menu::Message::Settings), Instant::now());
+    let hints = app.settings.editor.inlay_hints;
+    let whitespace = app.settings.editor.render_whitespace;
+
+    press_ctrl_alt(&mut app, "i", key::Code::KeyI);
+    let _ = app.update(
+        Message::Settings(settings::Message::ToggleWhitespace(!whitespace)),
+        Instant::now(),
+    );
+
+    assert!(matches!(app.modal, Some(Modal::Settings(_))));
+    assert_eq!(app.settings.editor.inlay_hints, !hints);
+    assert_eq!(app.settings.editor.render_whitespace, !whitespace);
+}
+
+#[test]
+fn the_inlay_hints_shortcut_toggles_and_saves_them() {
+    let (mut app, _) = Application::with_settings(core::Settings::default());
+    let shown = app.settings.editor.inlay_hints;
+
+    press_ctrl_alt(&mut app, "i", key::Code::KeyI);
+
+    assert_eq!(app.settings.editor.inlay_hints, !shown);
+    assert!(app.saving_settings);
+}
+
+#[test]
+fn a_rebound_toggle_answers_its_new_chord_only() {
+    let mut settings = core::Settings::default();
+    settings.keybindings.set(
+        core::settings::Command::ToggleWhitespace,
+        "ctrl+alt+e".parse().unwrap(),
+    );
+    let (mut app, _) = Application::with_settings(settings);
+    let shown = app.settings.editor.render_whitespace;
+
+    press_ctrl_alt(&mut app, "w", key::Code::KeyW);
+    assert_eq!(app.settings.editor.render_whitespace, shown);
+
+    press_ctrl_alt(&mut app, "e", key::Code::KeyE);
+    assert_eq!(app.settings.editor.render_whitespace, !shown);
+}
+
+#[test]
+fn a_chord_recorded_in_the_settings_is_bound_and_saved() {
+    let (mut app, _) = Application::with_settings(core::Settings::default());
+    let command = core::settings::Command::ToggleWhitespace;
+    let _ = app.update(Message::Menu(menu::Message::Settings), Instant::now());
+    let _ = app.update(
+        Message::Settings(settings::Message::Record(command)),
+        Instant::now(),
+    );
+    assert!(matches!(&app.modal, Some(Modal::Settings(state)) if state.is_recording()));
+
+    let _ = app.update(
+        Message::Settings(settings::Message::Recorded {
+            key: Key::Character("e".into()),
+            physical: key::Physical::Code(key::Code::KeyE),
+            modifiers: Modifiers::CTRL,
+        }),
+        Instant::now(),
+    );
+
+    assert!(matches!(&app.modal, Some(Modal::Settings(state)) if !state.is_recording()));
+    assert_eq!(
+        app.settings.keybindings.chords(command),
+        ["ctrl+e".parse().unwrap()]
+    );
+    assert!(app.saving_settings);
+}
+
+#[test]
+fn cancelling_a_recording_keeps_the_binding_and_the_settings_open() {
+    let (mut app, _) = Application::with_settings(core::Settings::default());
+    let _ = app.update(Message::Menu(menu::Message::Settings), Instant::now());
+    let _ = app.update(
+        Message::Settings(settings::Message::Record(
+            core::settings::Command::ToggleWhitespace,
+        )),
+        Instant::now(),
+    );
+
+    let _ = app.update(
+        Message::Settings(settings::Message::CancelRecording),
+        Instant::now(),
+    );
+
+    assert!(matches!(&app.modal, Some(Modal::Settings(state)) if !state.is_recording()));
+    assert_eq!(
+        app.settings.keybindings,
+        core::Settings::default().keybindings
+    );
+    assert!(!app.saving_settings);
+}
+
+#[test]
+fn a_change_during_a_save_is_saved_after_it() {
+    let (mut app, _) = Application::with_settings(core::Settings::default());
+
+    press_ctrl_alt(&mut app, "i", key::Code::KeyI);
+    press_ctrl_alt(&mut app, "w", key::Code::KeyW);
+    assert!(app.saving_settings);
+    assert!(app.settings_stale);
+
+    let _ = app.update(Message::SettingsSaved(Ok(())), Instant::now());
+    assert!(app.saving_settings);
+    assert!(!app.settings_stale);
+}
+
+#[test]
+fn open_folder_set_main_save_recompiles_only_for_relevant_modules() {
+    let dir = folder();
+    let mut driver = Driver::new();
+
+    driver.enter(&dir);
+    assert!(driver.is_folder());
+    assert_eq!(driver.app.document.content(), MAIN);
+    assert_eq!(driver.app.viewer.error(), None);
+
+    driver.type_text("@");
+    assert_eq!(driver.app.viewer.error(), None, "typing doesn't recompile");
+    driver.save();
+    driver.pump();
+    let error = driver
+        .app
+        .viewer
+        .error()
+        .expect("saving recompiles")
+        .to_owned();
+    assert!(error.starts_with("main.wesl"), "{error}");
+    assert!(!driver.app.document.is_dirty());
+
+    let broken = format!("@{MAIN}");
+    driver.changes(vec![changed("main.wesl", &broken)]);
+    assert!(!driver.app.document.is_dirty());
+    assert_eq!(driver.app.notice, None);
+
+    driver.changes(vec![changed("main.wesl", MAIN)]);
+    assert_eq!(
+        driver.app.document.content(),
+        MAIN,
+        "a clean document reloads"
+    );
+    assert_eq!(driver.app.viewer.error(), None);
+
+    driver.app.viewer.fail("unchanged".to_owned());
+    driver.changes(vec![changed("other.wesl", "broken(")]);
+    assert_eq!(driver.app.viewer.error(), Some("unchanged"));
+    driver.changes(vec![changed("lib.wesl", &LIB.replace("0.0", "0.5"))]);
+    assert_eq!(driver.app.viewer.error(), None);
+}
+
+#[test]
+fn nothing_compiles_before_the_first_scan() {
+    let dir = folder();
+    let mut driver = Driver::new();
+
+    driver.open(&dir);
+    driver.pump();
+    assert_eq!(driver.app.viewer.error(), Some("Loading the folder…"));
+
+    driver.scan(&dir, driver.app.sessions);
+    assert_eq!(driver.app.viewer.error(), None);
+}
+
+#[test]
+fn write_queue_order_and_stale_results() {
+    let (a, b) = (folder(), folder());
+    let mut driver = Driver::new();
+    driver.open(&a);
+
+    assert_eq!(
+        driver.pump(),
+        [
+            ".bulin/bulin/wesl.toml",
+            ".bulin/bulin/package.wesl",
+            ".bulin/uniforms/wesl.toml",
+            ".bulin/uniforms/package.wesl",
+            SETTINGS,
+            "wesl.toml",
+        ]
+    );
+    driver.scan(&a, 2);
+
+    driver.open(&b);
+    assert_eq!(driver.pump(), [SETTINGS], "leaving a writes its settings");
+    driver.settings(b.path());
+    assert_eq!(driver.app.sessions, 4);
+    driver.update(Message::Folder(folder::Message::Wrote {
+        session: 2,
+        path: path("main.wesl"),
+        text: "late".to_owned(),
+        expect: Expect::Anything,
+        result: Ok(vec![changed("main.wesl", "late")]),
+    }));
+    let Mode::Folder(state) = &driver.app.mode else {
+        panic!("b is open");
+    };
+    assert!(state.in_flight().is_some(), "b's writes are untouched");
+    driver.scan(&a, 2);
+    assert_eq!(driver.app.document.content(), "", "a's scan is dropped");
+
+    driver.pump();
+    driver.scan(&b, 4);
+    assert_eq!(driver.app.document.content(), MAIN);
+}
+
+#[test]
+fn close_folder_and_open_project_wait_for_the_queue() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.open(&dir);
+
+    driver.update(Message::CloseFolder);
+    assert!(driver.app.draining.is_some());
+    assert!(driver.is_folder());
+    driver.update(Message::OpenFolder);
+    assert_eq!(driver.app.notice.as_deref(), Some(DRAINING));
+    assert!(!driver.app.opener.is_busy());
+    driver.app.notice = None;
+    driver.update(Message::OpenProject);
+    assert_eq!(driver.app.notice.as_deref(), Some(DRAINING));
+
+    driver.pump();
+    assert!(!driver.is_folder());
+    assert!(driver.app.draining.is_none());
+    assert_eq!(driver.app.document.content(), Project::untitled().shader);
+
+    driver.enter(&dir);
+    let json = include_str!("../../assets/test_project.bulin");
+    let removed = vec![Change::Removed(path(".bulin/bulin/package.wesl"))];
+    driver.changes(removed);
+    driver.update(Message::Opener(folder::opener::Message::ProjectPicked(Ok(
+        (
+            file::Name::from("/projects/test.bulin"),
+            Arc::new(json.to_owned()),
+        ),
+    ))));
+    assert!(
+        driver.is_folder(),
+        "the regenerated files are still being written"
+    );
+    driver.pump();
+    assert!(matches!(
+        driver.app.mode,
+        Mode::Project { file: Some(_), .. }
+    ));
+    assert_eq!(
+        driver.app.document.content(),
+        Project::from_json(json).unwrap().shader
+    );
+}
+
+#[test]
+fn open_folder_a_twice_rescans_and_opens_main() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+
+    driver.open(&dir);
+    driver.pump();
+    driver.settings(dir.path());
+    assert_eq!(driver.app.sessions, 4);
+    assert_eq!(driver.app.document.content(), "");
+
+    driver.scan(&dir, 2);
+    assert_eq!(
+        driver.app.document.content(),
+        "",
+        "the first opening's scan is dropped"
+    );
+    driver.pump();
+    driver.scan(&dir, 4);
+    assert_eq!(driver.app.document.content(), MAIN);
+    assert_eq!(driver.app.viewer.error(), None);
+}
+
+#[test]
+fn a_rescan_after_deletions_removes_them_from_the_mirror() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    assert_eq!(driver.app.viewer.error(), None);
+
+    fs::remove_file(dir.path().join("lib.wesl")).unwrap();
+    driver.scan(&dir, driver.app.sessions);
+
+    let error = driver
+        .app
+        .viewer
+        .error()
+        .expect("main can't import lib any more");
+    assert!(error.contains("lib"), "{error}");
+}
+
+#[test]
+fn bulin_dir_removed_while_open_is_regenerated_and_saves_succeed() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+
+    fs::remove_dir_all(dir.path().join(".bulin")).unwrap();
+    let removed = crate::core::folder::generated("")
+        .into_iter()
+        .map(|(path, _)| Change::Removed(path))
+        .collect();
+    driver.changes(removed);
+    driver.pump();
+    for (file, _) in crate::core::folder::generated("") {
+        assert!(dir.path().join(file.as_str()).exists(), "{file} is back");
+    }
+    assert!(dir.path().join(SETTINGS).exists());
+
+    driver.type_text("// saved\n");
+    driver.save();
+    driver.pump();
+    assert_eq!(
+        fs::read_to_string(dir.path().join("main.wesl")).unwrap(),
+        format!("// saved\n{MAIN}")
+    );
+    assert!(!driver.app.document.is_dirty());
+}
+
+/// What the folder's write in flight writes, with what it expects.
+fn in_flight(driver: &Driver) -> Option<folder::Write> {
+    let Mode::Folder(state) = &driver.app.mode else {
+        return None;
+    };
+    match state.in_flight()? {
+        folder::Op::Write(write) => Some(write.clone()),
+        folder::Op::CreateDir { .. } | folder::Op::Rename { .. } | folder::Op::Remove { .. } => {
+            None
+        }
+    }
+}
+
+/// A project saved in a file of `dir`, whose shader has unsaved changes.
+fn dirty_project(driver: &mut Driver, dir: &TempDir) -> std::path::PathBuf {
+    let file = dir.path().join("project.bulin");
+    driver.app.mode = Mode::Project {
+        file: Some(file::Name::from(file.to_str().unwrap())),
+        dirty: false,
+        text: driver.app.document.content(),
+    };
+    driver.type_text("// edited\n");
+    file
+}
+
+#[test]
+fn project_text_edit_asks_and_save_writes_the_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = Driver::new();
+    let file = dirty_project(&mut driver, &dir);
+    let edited = driver.app.document.content();
+    assert!(driver.app.is_dirty());
+
+    driver.update(Message::NewProject);
+    assert!(matches!(
+        driver.app.prompt,
+        Some(Prompt::Unsaved {
+            then: Pending::NewProject
+        })
+    ));
+    assert_eq!(driver.app.document.content(), edited);
+
+    driver.answer(Answer::Save);
+    assert!(matches!(
+        driver.app.draining,
+        Some(Drain {
+            step: Step::Project,
+            ..
+        })
+    ));
+    for message in driver.outputs() {
+        driver.update(message);
+    }
+
+    let saved = Project::from_json(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved.shader, edited);
+    assert_eq!(driver.app.document.content(), Project::untitled().shader);
+    assert!(matches!(driver.app.mode, Mode::Project { file: None, .. }));
+    assert!(driver.app.prompt.is_none());
+    assert!(driver.app.draining.is_none());
+    assert!(!driver.app.is_dirty());
+}
+
+/// Opens `text` as the file `dir/shader.wesl`, makes the project hold what the editor does, and
+/// then types, so only the file has unsaved changes.
+fn dirty_file(driver: &mut Driver, dir: &TempDir) -> std::path::PathBuf {
+    let file = dir.path().join("shader.wesl");
+    fs::write(&file, LIB).unwrap();
+    driver.update(Message::Document(document::Message::FileOpened(Ok((
+        file::Name::from(file.to_str().unwrap()),
+        Arc::new(LIB.to_owned()),
+    )))));
+    driver.type_text("// edited\n");
+    if let Mode::Project { text, .. } = &mut driver.app.mode {
+        *text = driver.app.document.content();
+    }
+    assert!(driver.app.is_file_dirty());
+    assert!(!driver.app.is_project_dirty());
+    file
+}
+
+#[test]
+fn quit_with_a_dirty_file_and_a_clean_project_saves_the_file_and_exits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = Driver::new();
+    let file = dirty_file(&mut driver, &dir);
+
+    driver.update(Message::CloseRequested);
+    assert!(matches!(
+        driver.app.prompt,
+        Some(Prompt::Unsaved {
+            then: Pending::Quit
+        })
+    ));
+    assert!(!driver.exits());
+
+    driver.answer(Answer::Save);
+    let outputs = driver.outputs();
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        format!("// edited\n{LIB}")
+    );
+    for message in outputs {
+        driver.update(message);
+    }
+
+    assert!(driver.exits());
+    assert!(driver.app.draining.is_none());
+    assert!(driver.app.prompt.is_none());
+}
+
+#[test]
+fn a_failed_save_cancels_and_clears_draining() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = Driver::new();
+    let _ = dirty_file(&mut driver, &dir);
+
+    driver.update(Message::CloseRequested);
+    driver.answer(Answer::Save);
+    assert!(driver.app.draining.is_some());
+    let error = file::Error::Io(Arc::new(std::io::Error::other("disk on fire")));
+    driver.update(Message::Document(document::Message::FileSaved(Err(error))));
+
+    assert!(!driver.exits());
+    assert!(driver.app.draining.is_none());
+    assert!(driver.app.prompt.is_none());
+    assert!(driver.app.is_dirty());
+}
+
+/// Refuses the folder's write in flight, as storage does where bulin may not write.
+fn refuse(driver: &mut Driver) {
+    let write = in_flight(driver).unwrap();
+    driver.update(Message::Folder(folder::Message::Wrote {
+        session: driver.app.sessions,
+        path: write.path,
+        text: write.text,
+        expect: write.expect,
+        result: Err(folder::Error::Denied("read-only".to_owned())),
+    }));
+}
+
+/// Quits with unsaved changes to `file` of a folder that already refused one of bulin's own
+/// writes, answers Save, and has that save refused too.
+fn quit_with_a_refused_save(file: &str) {
+    let dir = folder();
+    fs::create_dir(dir.path().join("target")).unwrap();
+    fs::write(dir.path().join("target/built.wesl"), OTHER).unwrap();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    driver.explore(explorer::Message::Open(path(file)));
+    for message in driver.outputs() {
+        driver.update(message);
+    }
+    assert!(is_at(&driver, file));
+
+    driver.explore(explorer::Message::SetMain(path("lib.wesl")));
+    refuse(&mut driver);
+    assert!(driver.app.notice.take().is_some());
+    assert!(in_flight(&driver).is_none());
+
+    driver.type_text("// edited\n");
+    driver.update(Message::CloseRequested);
+    driver.answer(Answer::Save);
+    assert!(driver.app.draining.is_some());
+    assert_eq!(in_flight(&driver).unwrap().path, path(file));
+    refuse(&mut driver);
+
+    assert!(!driver.exits(), "the document is still unsaved");
+    assert_eq!(
+        driver.app.notice,
+        Some(format!(
+            "Could not save {file}: bulin may not write there (read-only)"
+        ))
+    );
+    assert!(driver.app.draining.is_none());
+    assert!(driver.app.is_dirty());
+
+    driver.update(Message::CloseRequested);
+    driver.answer(Answer::Discard);
+    assert!(driver.exits(), "giving the changes up still leaves");
+}
+
+#[test]
+fn a_save_refused_after_another_refusal_cancels_quit() {
+    quit_with_a_refused_save("main.wesl");
+}
+
+#[test]
+fn a_refused_save_in_a_skipped_directory_cancels_quit() {
+    quit_with_a_refused_save("target/built.wesl");
+}
+
+#[test]
+fn a_conflict_on_the_open_manifest_cancels_quit_and_asks() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    driver.explore(explorer::Message::Open(path("wesl.toml")));
+    assert!(is_at(&driver, "wesl.toml"));
+    driver.type_text("# edited\n");
+    fs::write(dir.path().join("wesl.toml"), "# theirs\n").unwrap();
+
+    driver.update(Message::CloseRequested);
+    driver.answer(Answer::Save);
+    driver.pump();
+
+    assert!(!driver.exits(), "the document is still unsaved");
+    assert!(matches!(
+        &driver.app.prompt,
+        Some(Prompt::Conflict { path: asked, deleted: false }) if *asked == path("wesl.toml")
+    ));
+    assert!(driver.app.draining.is_none());
+    assert!(driver.app.is_dirty());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("wesl.toml")).unwrap(),
+        "# theirs\n"
+    );
+}
+
+#[test]
+fn recreating_a_deleted_manifest_asks_when_one_appeared() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    driver.explore(explorer::Message::Open(path("wesl.toml")));
+    driver.changes(vec![Change::Removed(path("wesl.toml"))]);
+    driver.answer(Answer::KeepMine);
+    fs::write(dir.path().join("wesl.toml"), "# theirs\n").unwrap();
+
+    // The write looks like the one bulin makes on opening a folder.
+    driver.save();
+    let write = in_flight(&driver).unwrap();
+    assert_eq!(write.expect, Expect::Missing);
+    assert_eq!(write.text, crate::core::folder::root_manifest());
+    driver.pump();
+
+    assert!(matches!(
+        driver.app.prompt,
+        Some(Prompt::Conflict { deleted: false, .. })
+    ));
+    assert!(driver.app.is_dirty());
+}
+
+#[test]
+fn a_folder_with_its_own_manifest_opens_silently() {
+    let dir = folder();
+    let manifest = format!("# mine\n{}", crate::core::folder::root_manifest());
+    fs::write(dir.path().join("wesl.toml"), &manifest).unwrap();
+    let mut driver = Driver::new();
+
+    driver.enter(&dir);
+
+    assert_eq!(driver.app.notice, None);
+    assert!(driver.app.prompt.is_none());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("wesl.toml")).unwrap(),
+        manifest
+    );
+}
+
+#[test]
+fn a_read_only_folder_tells_once_and_can_be_left() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.open(&dir);
+
+    refuse(&mut driver);
+    let notice = driver.app.notice.take().unwrap();
+    assert!(
+        notice.starts_with("bulin may not write to this folder (read-only)"),
+        "{notice}"
+    );
+
+    driver.update(Message::CloseRequested);
+    assert!(!driver.exits(), "the opening writes are still queued");
+    while in_flight(&driver).is_some() {
+        refuse(&mut driver);
+    }
+    assert_eq!(driver.app.notice, None);
+    assert!(driver.exits());
+}
+
+#[test]
+fn settings_refused_on_leaving_cancel_only_the_first_quit() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+
+    driver.update(Message::CloseRequested);
+    assert_eq!(in_flight(&driver).unwrap().path, path(SETTINGS));
+    refuse(&mut driver);
+    assert!(!driver.exits());
+    assert!(driver.app.notice.is_some());
+    assert!(driver.app.draining.is_none());
+
+    driver.update(Message::CloseRequested);
+    assert!(driver.exits());
+}
+
+#[test]
+fn unreadable_folder_settings_stay_as_they_are() {
+    let dir = folder();
+    let settings = dir.path().join(SETTINGS);
+    let unreadable = b"\xff\xfe not UTF-8";
+    fs::write(&settings, unreadable).unwrap();
+    let mut driver = Driver::new();
+
+    driver.enter(&dir);
+    driver.update(Message::CloseRequested);
+    driver.pump();
+
+    assert!(driver.exits());
+    assert_eq!(fs::read(&settings).unwrap(), unreadable);
+    let notice = driver.app.notice.as_deref().unwrap();
+    assert!(notice.contains("bulin keeps it as it is"), "{notice}");
+}
+
+#[test]
+fn a_refused_save_doesnt_stop_bulins_own_files() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    driver.type_text("// edited\n");
+    driver.save();
+    refuse(&mut driver);
+
+    driver.explore(explorer::Message::SetMain(path("lib.wesl")));
+
+    assert_eq!(in_flight(&driver).unwrap().path, path(SETTINGS));
+}
+
+#[test]
+fn every_refused_creation_is_reported() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+
+    for file in ["a.wesl", "b.wesl"] {
+        driver.explore(explorer::Message::NewFile(None));
+        driver.explore(explorer::Message::Edited(file.to_owned()));
+        driver.explore(explorer::Message::Submit);
+        refuse(&mut driver);
+        let notice = driver.app.notice.take().unwrap();
+        assert!(
+            notice.starts_with(&format!("Could not save {file}: ")),
+            "{notice}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_overwrite_is_reported() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    driver.explore(explorer::Message::SetMain(path("lib.wesl")));
+    refuse(&mut driver);
+    driver.app.notice = None;
+    fs::write(dir.path().join("main.wesl"), "// theirs\n").unwrap();
+    driver.type_text("// edited\n");
+    driver.save();
+    driver.pump();
+
+    driver.answer(Answer::Overwrite);
+    refuse(&mut driver);
+
+    let notice = driver.app.notice.as_deref().unwrap();
+    assert!(notice.starts_with("Could not save main.wesl: "), "{notice}");
+    assert!(driver.app.is_dirty());
+}
+
+#[test]
+fn a_failed_explorer_op_cancels_quit() {
+    type Operation = fn(&mut Driver);
+    let operations: [(Operation, &str); 3] = [
+        (
+            |driver| {
+                driver.explore(explorer::Message::NewFolder(None));
+                driver.explore(explorer::Message::Edited("shaders".to_owned()));
+                driver.explore(explorer::Message::Submit);
+            },
+            "Could not create shaders: ",
+        ),
+        (
+            |driver| rename(driver, "other.wesl", "moved.wesl"),
+            "Could not rename other.wesl: ",
+        ),
+        (
+            |driver| delete(driver, "other.wesl", Answer::Delete),
+            "Could not delete other.wesl: ",
+        ),
+    ];
+
+    for (operation, reason) in operations {
+        let dir = folder();
+        let mut driver = Driver::new();
+        driver.enter(&dir);
+        fs::create_dir(dir.path().join("shaders")).unwrap();
+        fs::remove_file(dir.path().join("other.wesl")).unwrap();
+
+        operation(&mut driver);
+        driver.update(Message::CloseRequested);
+        assert!(driver.app.draining.is_some(), "{reason}");
+        driver.pump();
+
+        assert!(!driver.exits(), "{reason}");
+        let notice = driver.app.notice.as_deref().unwrap();
+        assert!(notice.starts_with(reason), "{notice}");
+        assert!(driver.app.draining.is_none(), "{reason}");
+    }
+}
+
+#[test]
+fn a_failure_outside_the_queue_doesnt_cancel_quit() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+
+    driver.update(Message::CloseRequested);
+    driver.update(Message::Folder(folder::Message::Listed {
+        session: driver.app.sessions,
+        dir: None,
+        result: Err(folder::Error::Io("disk on fire".to_owned())),
+    }));
+    assert_eq!(
+        driver.app.notice.as_deref(),
+        Some("Could not list the folder: disk on fire")
+    );
+
+    assert_eq!(driver.pump(), [SETTINGS]);
+    assert!(driver.exits());
+}
+
+#[test]
+fn a_save_in_a_gone_folder_cancels_quit() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    driver.type_text("// edited\n");
+    driver.update(Message::Folder(folder::Message::Watched(
+        driver.app.sessions,
+        folder::Watched::Gone,
+    )));
+
+    driver.update(Message::CloseRequested);
+    driver.answer(Answer::Save);
+
+    assert!(!driver.exits());
+    assert_eq!(
+        driver.app.notice.as_deref(),
+        Some("main.wesl can't be saved: the folder is gone.")
+    );
+    assert!(driver.app.draining.is_none());
+    assert!(driver.app.is_dirty());
+}
+
+#[test]
+fn quit_in_a_clean_folder_writes_settings_and_waits() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+
+    driver.update(Message::CloseRequested);
+    assert!(driver.app.prompt.is_none());
+    assert!(!driver.exits());
+    assert!(matches!(
+        driver.app.draining,
+        Some(Drain {
+            then: Pending::Quit,
+            step: Step::Queue
+        })
+    ));
+    assert_eq!(in_flight(&driver).unwrap().path, path(SETTINGS));
+
+    assert_eq!(driver.pump(), [SETTINGS]);
+    assert!(driver.exits());
+}
+
+/// A way to ask for something that waits for an answer, and whether it has happened.
+struct Case {
+    name: &'static str,
+    trigger: fn(&mut Driver, &TempDir),
+    happened: fn(&mut Driver) -> bool,
+}
+
+fn pick_folder(driver: &mut Driver, next: &TempDir) {
+    driver.update(Message::Opener(folder::opener::Message::FolderPicked(
+        Some(next.path().to_owned()),
+    )));
+}
+
+fn pick_project(driver: &mut Driver, _: &TempDir) {
+    let json = include_str!("../../assets/test_project.bulin");
+    driver.update(Message::Opener(folder::opener::Message::ProjectPicked(Ok(
+        (
+            file::Name::from("/projects/test.bulin"),
+            Arc::new(json.to_owned()),
+        ),
+    ))));
+}
+
+fn opened_project(driver: &mut Driver) -> bool {
+    let json = include_str!("../../assets/test_project.bulin");
+    matches!(driver.app.mode, Mode::Project { file: Some(_), .. })
+        && driver.app.document.content() == Project::from_json(json).unwrap().shader
+}
+
+/// Whether the app is reading the settings of a folder it opens.
+fn opening_folder(driver: &mut Driver) -> bool {
+    driver.app.is_loading
+}
+
+#[test]
+fn each_prompt_with_each_continuation_in_a_project() {
+    let cases = [
+        Case {
+            name: "new project",
+            trigger: |driver, _| driver.update(Message::NewProject),
+            happened: |driver| {
+                matches!(driver.app.mode, Mode::Project { file: None, .. })
+                    && driver.app.document.content() == Project::untitled().shader
+            },
+        },
+        Case {
+            name: "open file",
+            trigger: |driver, _| driver.update(Message::Document(document::Message::OpenFile)),
+            happened: |driver| driver.app.document.is_loading(),
+        },
+        Case {
+            name: "new file",
+            trigger: |driver, _| driver.update(Message::Document(document::Message::NewFile)),
+            happened: |driver| {
+                matches!(driver.app.mode, Mode::Project { file: Some(_), .. })
+                    && driver.app.document.content() == crate::core::program::DEFAULT_SOURCE
+            },
+        },
+        Case {
+            name: "quit",
+            trigger: |driver, _| driver.update(Message::CloseRequested),
+            happened: Driver::exits,
+        },
+        Case {
+            name: "open folder",
+            trigger: pick_folder,
+            happened: opening_folder,
+        },
+        Case {
+            name: "open project",
+            trigger: pick_project,
+            happened: opened_project,
+        },
+    ];
+
+    for case in cases {
+        for answer in [Answer::Save, Answer::Discard, Answer::Cancel] {
+            let (dir, next) = (tempfile::tempdir().unwrap(), folder());
+            let mut driver = Driver::new();
+            let file = dirty_project(&mut driver, &dir);
+            let edited = driver.app.document.content();
+            let name = format!("{} after {answer:?}", case.name);
+
+            (case.trigger)(&mut driver, &next);
+            assert!(
+                matches!(driver.app.prompt, Some(Prompt::Unsaved { .. })),
+                "{name}"
+            );
+            assert!(!(case.happened)(&mut driver), "{name} waits for the answer");
+
+            driver.answer(answer);
+            if answer == Answer::Save {
+                for message in driver.outputs() {
+                    driver.update(message);
+                }
+                let saved = Project::from_json(&fs::read_to_string(&file).unwrap()).unwrap();
+                assert_eq!(saved.shader, edited, "{name}");
+            }
+            assert!(driver.app.prompt.is_none(), "{name}");
+            assert!(driver.app.draining.is_none(), "{name}");
+            if answer == Answer::Cancel {
+                assert!(!(case.happened)(&mut driver), "{name}");
+                assert_eq!(driver.app.document.content(), edited, "{name}");
+            } else {
+                assert!((case.happened)(&mut driver), "{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn each_prompt_with_each_continuation_in_a_folder() {
+    let cases = [
+        Case {
+            name: "close folder",
+            trigger: |driver, _| driver.update(Message::CloseFolder),
+            happened: |driver| !driver.is_folder(),
+        },
+        Case {
+            name: "open document",
+            trigger: |driver, _| driver.explore(explorer::Message::Open(path("other.wesl"))),
+            happened: |driver| driver.app.document.content() == OTHER,
+        },
+        Case {
+            name: "open folder",
+            trigger: pick_folder,
+            happened: opening_folder,
+        },
+        Case {
+            name: "open project",
+            trigger: pick_project,
+            happened: opened_project,
+        },
+        Case {
+            name: "quit",
+            trigger: |driver, _| driver.update(Message::CloseRequested),
+            happened: Driver::exits,
+        },
+    ];
+
+    for case in cases {
+        for answer in [Answer::Save, Answer::Discard, Answer::Cancel] {
+            let (dir, next) = (folder(), folder());
+            let mut driver = Driver::new();
+            driver.enter(&dir);
+            driver.type_text("// edited\n");
+            let name = format!("{} after {answer:?}", case.name);
+
+            (case.trigger)(&mut driver, &next);
+            assert!(
+                matches!(driver.app.prompt, Some(Prompt::Unsaved { .. })),
+                "{name}"
+            );
+            assert!(!(case.happened)(&mut driver), "{name} waits for the answer");
+
+            driver.answer(answer);
+            driver.pump();
+            assert!(driver.app.prompt.is_none(), "{name}");
+            assert!(driver.app.draining.is_none(), "{name}");
+            let disk = fs::read_to_string(dir.path().join("main.wesl")).unwrap();
+            match answer {
+                Answer::Save => {
+                    assert_eq!(disk, format!("// edited\n{MAIN}"), "{name}");
+                    assert!((case.happened)(&mut driver), "{name}");
+                }
+                Answer::Discard => {
+                    assert_eq!(disk, MAIN, "{name}");
+                    assert!((case.happened)(&mut driver), "{name}");
+                }
+                Answer::Cancel => {
+                    assert_eq!(disk, MAIN, "{name}");
+                    assert!(!(case.happened)(&mut driver), "{name}");
+                    assert!(driver.app.document.is_dirty(), "{name}");
+                }
+                Answer::Reload | Answer::KeepMine | Answer::Overwrite | Answer::Delete => {
+                    unreachable!()
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_disk_change_during_a_prompt_is_rechecked_on_close() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    driver.type_text("// edited\n");
+    let edited = driver.app.document.content();
+
+    driver.update(Message::CloseFolder);
+    driver.changes(vec![changed("main.wesl", "// theirs\n")]);
+    assert_eq!(driver.app.document.content(), edited);
+    assert_eq!(driver.app.document.base(), Some(MAIN));
+    assert!(matches!(driver.app.prompt, Some(Prompt::Unsaved { .. })));
+
+    driver.answer(Answer::Cancel);
+    assert!(matches!(
+        driver.app.prompt,
+        Some(Prompt::ChangedOnDisk { deleted: false, .. })
+    ));
+    driver.changes(vec![changed("main.wesl", "// newest\n")]);
+    assert_eq!(driver.app.document.content(), edited);
+
+    driver.answer(Answer::Reload);
+    assert_eq!(driver.app.document.content(), "// newest\n");
+    assert!(!driver.app.document.is_dirty());
+    assert!(driver.app.prompt.is_none());
+    assert!(driver.is_folder());
+}
+
+#[test]
+fn keep_mine_makes_the_next_save_overwrite() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    driver.type_text("// edited\n");
+    let edited = driver.app.document.content();
+
+    fs::write(dir.path().join("main.wesl"), "// theirs\n").unwrap();
+    driver.changes(vec![changed("main.wesl", "// theirs\n")]);
+    driver.answer(Answer::KeepMine);
+    assert!(driver.app.prompt.is_none());
+    assert_eq!(driver.app.document.content(), edited);
+
+    driver.save();
+    driver.pump();
+    assert_eq!(
+        fs::read_to_string(dir.path().join("main.wesl")).unwrap(),
+        edited
+    );
+    assert!(driver.app.prompt.is_none());
+    assert!(!driver.app.document.is_dirty());
+}
+
+#[test]
+fn a_conflict_during_another_prompt_raises_nothing() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    driver.type_text("// edited\n");
+    driver.save();
+    let write = in_flight(&driver).unwrap();
+
+    driver.update(Message::CloseFolder);
+    driver.update(Message::Folder(folder::Message::Wrote {
+        session: driver.app.sessions,
+        path: write.path,
+        text: write.text,
+        expect: write.expect,
+        result: Err(folder::Error::Conflict {
+            disk: Some("// theirs\n".to_owned()),
+        }),
+    }));
+
+    assert!(matches!(
+        driver.app.prompt,
+        Some(Prompt::Unsaved {
+            then: Pending::CloseFolder
+        })
+    ));
+    assert!(driver.app.document.is_dirty());
+    assert_eq!(driver.app.document.base(), Some(MAIN));
+
+    driver.answer(Answer::Cancel);
+    assert!(matches!(
+        driver.app.prompt,
+        Some(Prompt::ChangedOnDisk { deleted: false, .. })
+    ));
+}
+
+#[test]
+fn overwrite_writes_the_current_editor_text() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    fs::write(dir.path().join("main.wesl"), "// theirs\n").unwrap();
+    driver.type_text("// edited\n");
+    driver.save();
+    driver.pump();
+    assert!(matches!(
+        driver.app.prompt,
+        Some(Prompt::Conflict { deleted: false, .. })
+    ));
+
+    driver.type_text("// more\n");
+    driver.answer(Answer::Overwrite);
+    let write = in_flight(&driver).unwrap();
+    assert_eq!(write.text, driver.app.document.content());
+    assert_eq!(write.text, format!("// edited\n// more\n{MAIN}"));
+    assert_eq!(write.expect, crate::core::folder::Expect::Anything);
+
+    driver.pump();
+    assert_eq!(
+        fs::read_to_string(dir.path().join("main.wesl")).unwrap(),
+        write.text
+    );
+    assert!(!driver.app.document.is_dirty());
+    assert!(driver.app.prompt.is_none());
+}
+
+#[test]
+fn after_a_delete_the_next_save_expects_missing() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+
+    fs::remove_file(dir.path().join("main.wesl")).unwrap();
+    driver.changes(vec![Change::Removed(path("main.wesl"))]);
+    assert!(matches!(
+        driver.app.prompt,
+        Some(Prompt::ChangedOnDisk { deleted: true, .. })
+    ));
+    driver.answer(Answer::KeepMine);
+    assert!(driver.app.document.is_dirty());
+
+    driver.save();
+    assert_eq!(
+        in_flight(&driver).unwrap().expect,
+        crate::core::folder::Expect::Missing
+    );
+    driver.pump();
+    assert_eq!(
+        fs::read_to_string(dir.path().join("main.wesl")).unwrap(),
+        MAIN
+    );
+    assert!(!driver.app.document.is_dirty());
+}
+
+#[test]
+fn escape_cancels_a_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = Driver::new();
+    let _ = dirty_project(&mut driver, &dir);
+    let edited = driver.app.document.content();
+    driver.update(Message::NewProject);
+    assert!(driver.app.prompt.is_some());
+
+    driver.update(Message::Escape);
+
+    assert!(driver.app.prompt.is_none());
+    assert_eq!(driver.app.document.content(), edited);
+    assert!(driver.app.is_dirty());
+}
+
+#[test]
+fn a_prompt_refuses_other_file_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = Driver::new();
+    let _ = dirty_project(&mut driver, &dir);
+    driver.update(Message::NewProject);
+
+    driver.update(Message::CloseRequested);
+    driver.update(Message::OpenFolder);
+    driver.save();
+
+    assert!(matches!(
+        driver.app.prompt,
+        Some(Prompt::Unsaved {
+            then: Pending::NewProject
+        })
+    ));
+    assert!(!driver.app.opener.is_busy());
+    assert!(!driver.app.document.is_loading());
+}
+
+#[test]
+fn the_header_marks_unsaved_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = Driver::new();
+    assert!(!driver.app.is_dirty());
+
+    driver.update(Message::Uniforms(uniforms::Message::AddTime));
+    assert!(driver.app.is_dirty(), "a layout change dirties the project");
+
+    let _ = dirty_project(&mut driver, &dir);
+    assert!(driver.app.is_dirty());
+}
+
+#[test]
+fn open_a_type_save_open_b_undo_leaves_b_unchanged() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+
+    driver.type_text("// a\n");
+    driver.save();
+    driver.pump();
+    driver.explore(explorer::Message::Open(path("other.wesl")));
+    assert_eq!(driver.app.document.content(), OTHER);
+
+    driver.update(Message::Document(document::Message::Undo));
+    assert_eq!(driver.app.document.content(), OTHER);
+    assert!(!driver.app.document.is_dirty());
+}
+
+#[test]
+fn set_main_from_the_explorer_recompiles() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    assert_eq!(driver.app.viewer.error(), None);
+
+    driver.explore(explorer::Message::SetMain(path("other.wesl")));
+    let error = driver
+        .app
+        .viewer
+        .error()
+        .expect("other.wesl has no mainBulin");
+    assert!(error.contains("mainBulin"), "{error}");
+    driver.pump();
+    let settings = fs::read_to_string(dir.path().join(SETTINGS)).unwrap();
+    assert_eq!(
+        Settings::from_json(&settings).unwrap().main,
+        Some(path("other.wesl"))
+    );
+
+    driver.explore(explorer::Message::SetMain(path("main.wesl")));
+    assert_eq!(driver.app.viewer.error(), None);
+}
+
+#[test]
+fn folder_exits_queue_settings_before_the_drain() {
+    let next = folder();
+    let json = include_str!("../../assets/test_project.bulin");
+    let exits = [
+        Message::CloseFolder,
+        Message::Opener(folder::opener::Message::FolderPicked(Some(
+            next.path().to_owned(),
+        ))),
+        Message::Opener(folder::opener::Message::ProjectPicked(Ok((
+            file::Name::from("/projects/test.bulin"),
+            Arc::new(json.to_owned()),
+        )))),
+    ];
+    let radius = |value| {
+        let mut uniforms = Uniforms::default();
+        uniforms.add("radius", Type::Float(value)).unwrap();
+        uniforms
+    };
+
+    for exit in exits {
+        let dir = folder();
+        let settings = Settings::new(Some(path("main.wesl")), radius(0.5), None);
+        fs::write(dir.path().join(SETTINGS), settings.to_json()).unwrap();
+        let mut driver = Driver::new();
+        driver.enter(&dir);
+        driver.update(Message::Uniforms(uniforms::Message::AddTime));
+        driver.pump();
+        driver.update(Message::Uniforms(uniforms::Message::set(
+            "radius",
+            Type::Float(0.7),
+        )));
+        let clock = driver.app.uniforms.clock();
+
+        driver.update(exit.clone());
+        assert!(driver.app.draining.is_some(), "{exit:?}");
+        assert!(
+            driver.is_folder(),
+            "the folder stays open until its writes are done: {exit:?}"
+        );
+        assert_eq!(
+            in_flight(&driver).map(|write| write.path),
+            Some(path(SETTINGS)),
+            "{exit:?}"
+        );
+
+        assert_eq!(driver.pump(), [SETTINGS], "{exit:?}");
+        assert!(driver.app.draining.is_none(), "{exit:?}");
+        assert!(
+            !driver.is_folder() || driver.app.sessions == 3,
+            "the exit goes on: {exit:?}"
+        );
+        let saved = fs::read_to_string(dir.path().join(SETTINGS)).unwrap();
+        let saved = Settings::from_json(&saved).unwrap();
+        assert_eq!(saved.uniforms, radius(0.7), "{exit:?}");
+        assert_eq!(saved.clock, clock, "{exit:?}");
+        assert!(clock.is_some());
+    }
+}
+
+#[test]
+fn project_mode_open_project_goes_through_the_opener() {
+    let mut driver = Driver::new();
+    let json = include_str!("../../assets/test_project_2.bulin");
+
+    driver.update(Message::Opener(folder::opener::Message::ProjectPicked(Ok(
+        (
+            file::Name::from("/projects/test.bulin"),
+            Arc::new(json.to_owned()),
+        ),
+    ))));
+
+    assert!(matches!(
+        driver.app.mode,
+        Mode::Project { file: Some(_), .. }
+    ));
+    assert_eq!(
+        driver.app.document.content(),
+        Project::from_json(json).unwrap().shader
+    );
+    assert_eq!(driver.app.viewer.error(), None);
+
+    driver.update(Message::Opener(folder::opener::Message::ProjectPicked(Ok(
+        (
+            file::Name::from("/projects/broken.bulin"),
+            Arc::new("not json".to_owned()),
+        ),
+    ))));
+    assert!(
+        driver
+            .app
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.starts_with("Could not open the project"))
+    );
+}
+
+#[test]
+fn a_restart_drops_old_generations_without_panicking() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    let stale = driver.app.generation;
+    // Another client's event, which the running client would assert isn't its own.
+    let (_other, mut other) = analyzer::Analyzer::start(analyzer::Workspace::Scratch);
+    let event = driver.runtime.block_on(other.next()).unwrap();
+
+    driver.update(Message::CloseFolder);
+    driver.pump();
+    assert!(!driver.is_folder());
+    assert_ne!(driver.app.generation, stale);
+    let mut events =
+        iced_runtime::task::into_stream(std::mem::replace(&mut driver.task, Task::none()))
+            .expect("leaving the folder streams the scratch analyzer's events");
+
+    driver.update(Message::Analyzer(stale, event));
+    driver.type_text("@");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let status = driver
+            .app
+            .document
+            .status(driver.app.analyzer.as_ref().unwrap());
+        if status.starts_with(|c: char| c.is_ascii_digit()) && !status.starts_with("0 errors") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no error within 30 s: {status}");
+        match events.next().now_or_never() {
+            Some(Some(iced_runtime::Action::Output(message))) => driver.update(message),
+            Some(Some(_)) => {}
+            Some(None) => panic!("the analyzer's events ended"),
+            None => thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
+/// Renames the folder entry `from` to `name`, in the same directory, through the explorer.
+fn rename(driver: &mut Driver, from: &str, name: &str) {
+    driver.explore(explorer::Message::Rename(path(from)));
+    driver.explore(explorer::Message::Edited(name.to_owned()));
+    driver.explore(explorer::Message::Submit);
+}
+
+/// Deletes the folder entry `file` through the explorer, answering the question with `answer`.
+fn delete(driver: &mut Driver, file: &str, answer: Answer) {
+    driver.explore(explorer::Message::Delete(path(file)));
+    assert!(
+        matches!(&driver.app.prompt, Some(Prompt::Delete { path: asked }) if *asked == path(file))
+    );
+    driver.answer(answer);
+}
+
+/// Lists the folder's root at `dir` for the explorer, as opening the folder does.
+fn list_root(driver: &mut Driver, dir: &TempDir) {
+    let handle = folder::Handle::new(dir.path().to_owned());
+    let result = driver.runtime.block_on(folder::scan_dir(handle, None));
+    driver.update(Message::Folder(folder::Message::Listed {
+        session: driver.app.sessions,
+        dir: None,
+        result,
+    }));
+}
+
+fn state(driver: &Driver) -> &folder::State {
+    let Mode::Folder(state) = &driver.app.mode else {
+        panic!("a folder is open");
+    };
+    state
+}
+
+fn is_at(driver: &Driver, file: &str) -> bool {
+    matches!(driver.app.document.location(), document::Location::Folder(at) if *at == path(file))
+}
+
+#[test]
+fn renaming_the_document_moves_it() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    driver.explore(explorer::Message::Open(path("other.wesl")));
+    driver.type_text("x");
+
+    rename(&mut driver, "other.wesl", "moved.wesl");
+    assert!(matches!(
+        state(&driver).in_flight(),
+        Some(folder::Op::Rename { .. })
+    ));
+    // A save of the old path, queued behind the rename, finds the file gone.
+    driver.save();
+    driver.pump();
+
+    assert!(is_at(&driver, "moved.wesl"));
+    assert_eq!(driver.app.document.content(), format!("x{OTHER}"));
+    assert!(driver.app.document.is_dirty());
+    assert_eq!(driver.app.document.label(), "moved.wesl");
+    assert!(!dir.path().join("other.wesl").exists());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("moved.wesl")).unwrap(),
+        OTHER
+    );
+    assert!(driver.app.prompt.is_none());
+    assert!(driver.app.notice.is_some());
+}
+
+#[test]
+fn a_rename_echo_before_its_completion_doesnt_touch_the_document() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    driver.explore(explorer::Message::Open(path("other.wesl")));
+
+    rename(&mut driver, "other.wesl", "moved.wesl");
+    driver.changes(vec![
+        Change::Removed(path("other.wesl")),
+        changed("moved.wesl", OTHER),
+    ]);
+    assert!(driver.app.prompt.is_none());
+    assert_eq!(driver.app.notice, None);
+    assert!(is_at(&driver, "other.wesl"));
+    assert!(!driver.app.document.is_dirty());
+
+    driver.pump();
+    assert!(is_at(&driver, "moved.wesl"));
+    assert!(driver.app.prompt.is_none());
+    assert_eq!(driver.app.notice, None);
+}
+
+#[test]
+fn renaming_the_main_file_updates_settings() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+
+    rename(&mut driver, "main.wesl", "start.wesl");
+    assert!(driver.pump().contains(&SETTINGS.to_owned()));
+
+    let settings = fs::read_to_string(dir.path().join(SETTINGS)).unwrap();
+    assert_eq!(
+        Settings::from_json(&settings).unwrap().main,
+        Some(path("start.wesl"))
+    );
+    assert!(is_at(&driver, "start.wesl"));
+    assert!(state(&driver).files().contains_key(&path("start.wesl")));
+    assert_eq!(driver.app.viewer.error(), None);
+}
+
+#[test]
+fn renaming_a_directory_moves_the_document_inside_it() {
+    let dir = folder();
+    fs::create_dir(dir.path().join("shaders")).unwrap();
+    fs::write(dir.path().join("shaders/noise.wesl"), OTHER).unwrap();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    driver.changes(vec![changed("shaders/noise.wesl", OTHER)]);
+    driver.explore(explorer::Message::Open(path("shaders/noise.wesl")));
+    assert_eq!(driver.app.document.content(), OTHER);
+
+    rename(&mut driver, "shaders", "effects");
+    driver.pump();
+
+    assert!(is_at(&driver, "effects/noise.wesl"));
+    assert_eq!(driver.app.document.content(), OTHER);
+    assert!(dir.path().join("effects/noise.wesl").exists());
+    assert!(!dir.path().join("shaders").exists());
+    assert!(driver.app.prompt.is_none());
+    assert_eq!(driver.app.notice, None);
+}
+
+#[test]
+fn delete_asks_first() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    list_root(&mut driver, &dir);
+    let other = Entry {
+        kind: Kind::File,
+        path: path("other.wesl"),
+    };
+    assert!(state(&driver).listing(None).unwrap().contains(&other));
+
+    delete(&mut driver, "other.wesl", Answer::Cancel);
+    assert!(driver.app.prompt.is_none());
+    assert!(driver.pump().is_empty());
+    assert!(dir.path().join("other.wesl").exists());
+
+    delete(&mut driver, "other.wesl", Answer::Delete);
+    assert_eq!(driver.pump(), ["other.wesl"]);
+    assert!(!dir.path().join("other.wesl").exists());
+    assert!(!state(&driver).files().contains_key(&path("other.wesl")));
+    assert!(!state(&driver).listing(None).unwrap().contains(&other));
+    assert_eq!(driver.app.notice, None);
+}
+
+#[test]
+fn deleting_the_main_file_clears_it() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+
+    delete(&mut driver, "main.wesl", Answer::Delete);
+    driver.pump();
+
+    let settings = fs::read_to_string(dir.path().join(SETTINGS)).unwrap();
+    assert_eq!(Settings::from_json(&settings).unwrap().main, None);
+    assert_eq!(
+        driver.app.viewer.error(),
+        Some("This folder has no main file. Set one in the explorer.")
+    );
+    assert!(matches!(
+        driver.app.document.location(),
+        document::Location::Untitled
+    ));
+    assert!(driver.app.prompt.is_none());
+}
+
+#[test]
+fn deleting_the_open_document_closes_it() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    driver.explore(explorer::Message::Open(path("other.wesl")));
+    driver.type_text("x");
+
+    delete(&mut driver, "other.wesl", Answer::Delete);
+    driver.pump();
+
+    assert!(matches!(
+        driver.app.document.location(),
+        document::Location::Untitled
+    ));
+    assert_eq!(driver.app.document.content(), "");
+    assert!(!driver.app.is_dirty());
+    assert!(driver.app.prompt.is_none());
+    assert_eq!(driver.app.viewer.error(), None, "the main file still runs");
+}
+
+#[test]
+fn creating_an_existing_file_reports_it() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    list_root(&mut driver, &dir);
+
+    driver.explore(explorer::Message::NewFile(None));
+    driver.explore(explorer::Message::Edited("other.wesl".to_owned()));
+    driver.explore(explorer::Message::Submit);
+    driver.pump();
+    let notice = driver.app.notice.take().unwrap();
+    assert!(notice.contains("other.wesl already exists"), "{notice}");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("other.wesl")).unwrap(),
+        OTHER
+    );
+
+    driver.explore(explorer::Message::NewFile(None));
+    driver.explore(explorer::Message::Submit);
+    driver.explore(explorer::Message::NewFolder(None));
+    driver.explore(explorer::Message::Edited("shaders".to_owned()));
+    driver.explore(explorer::Message::Submit);
+    assert_eq!(driver.pump(), ["untitled.wesl", "shaders"]);
+
+    assert_eq!(
+        fs::read_to_string(dir.path().join("untitled.wesl")).unwrap(),
+        ""
+    );
+    assert!(dir.path().join("shaders").is_dir());
+    let listing = state(&driver).listing(None).unwrap();
+    for (kind, file) in [(Kind::File, "untitled.wesl"), (Kind::Dir, "shaders")] {
+        let entry = Entry {
+            kind,
+            path: path(file),
+        };
+        assert!(listing.contains(&entry), "{listing:?}");
+    }
+    assert_eq!(driver.app.notice, None);
+}
