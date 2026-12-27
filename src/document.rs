@@ -110,19 +110,32 @@ pub enum Instruction {
 }
 
 impl State {
-    /// An untitled document holding `shader`, edited with `settings`.
-    pub fn new(shader: &str, settings: &core::Settings) -> Self {
-        Self {
-            location: Location::Untitled,
-            label: None,
-            editor: wgsl_editor(shader, settings),
-            is_loading: false,
-            base: Some(shader.to_owned()),
-            dirty: false,
-            read_only: false,
-            problems: Problems::default(),
-            failure: None,
-        }
+    /// An empty untitled document that isn't analyzed, edited with `settings`.
+    pub fn new(settings: &core::Settings) -> Self {
+        Self::at(Location::Untitled, "", settings)
+    }
+
+    /// Replaces the document with the one at `location`, holding `text` as storage does, and
+    /// analyzes it. bulin's own files under `.bulin/` are read-only, since bulin rewrites them.
+    ///
+    /// Undo brings nothing back from the previous document.
+    pub fn open(
+        &mut self,
+        location: Location,
+        text: &str,
+        analyzer: &mut Analyzer,
+        settings: &core::Settings,
+    ) {
+        self.detach(analyzer);
+        *self = Self::at(location, text, settings);
+        analyzer.attach(&mut self.editor, &self.location);
+    }
+
+    /// Replaces the document with an empty untitled one that isn't analyzed, for when no file is
+    /// open.
+    pub fn close(&mut self, analyzer: &mut Analyzer, settings: &core::Settings) {
+        self.detach(analyzer);
+        *self = Self::new(settings);
     }
 
     /// Makes the editor follow `settings`, keeping its document.
@@ -146,22 +159,6 @@ impl State {
             .find(settings.editor.find);
 
         close
-    }
-
-    /// The folder file `path`, holding `text` as storage does, edited with `settings`. bulin's own
-    /// files under `.bulin/` are read-only, since bulin rewrites them.
-    pub fn folder(path: Path, text: &str, settings: &core::Settings) -> Self {
-        Self {
-            label: Some(shorten(path.as_str())),
-            read_only: path.as_str().starts_with(".bulin/"),
-            location: Location::Folder(path),
-            ..Self::new(text, settings)
-        }
-    }
-
-    /// Starts analyzing the shader under its location's name.
-    pub fn attach(&mut self, analyzer: &mut Analyzer) {
-        analyzer.attach(&mut self.editor, &self.location);
     }
 
     /// Stops analyzing the shader, clearing what the analyzer reported.
@@ -233,14 +230,12 @@ impl State {
                 if self.is_loading {
                     return Action::none();
                 }
-                self.failure = None;
-                self.detach(analyzer);
-                self.location = Location::Untitled;
-                self.label = None;
-                self.editor = wgsl_editor(core::program::DEFAULT_SOURCE, settings);
-                self.attach(analyzer);
-                self.base = Some(crate::core::program::DEFAULT_SOURCE.to_owned());
-                self.dirty = false;
+                self.open(
+                    Location::Untitled,
+                    core::program::DEFAULT_SOURCE,
+                    analyzer,
+                    settings,
+                );
 
                 Action::instruction(Instruction::Changed)
             }
@@ -259,13 +254,7 @@ impl State {
 
                 match result {
                     Ok((path, contents)) => {
-                        self.detach(analyzer);
-                        self.label = path.as_str().map(shorten);
-                        self.location = Location::File(path);
-                        self.editor = wgsl_editor(&contents, settings);
-                        self.attach(analyzer);
-                        self.base = Some(contents.as_ref().clone());
-                        self.dirty = false;
+                        self.open(Location::File(path), &contents, analyzer, settings);
                         Action::instruction(Instruction::Changed)
                     }
                     Err(file::Error::DialogClosed) => Action::none(),
@@ -477,6 +466,29 @@ impl State {
         self.editor.document().text().into_owned()
     }
 
+    /// The document at `location`, holding `text` as storage does, not analyzed yet.
+    fn at(location: Location, text: &str, settings: &core::Settings) -> Self {
+        let (label, read_only) = match &location {
+            Location::Untitled => (None, false),
+            Location::File(file) => (file.as_str().map(shorten), false),
+            Location::Folder(path) => (
+                Some(shorten(path.as_str())),
+                path.as_str().starts_with(".bulin/"),
+            ),
+        };
+        Self {
+            location,
+            label,
+            editor: wgsl_editor(text, settings),
+            is_loading: false,
+            base: Some(text.to_owned()),
+            dirty: false,
+            read_only,
+            problems: Problems::default(),
+            failure: None,
+        }
+    }
+
     /// Whether this document is the folder file `path`.
     fn is_at(&self, path: &Path) -> bool {
         matches!(&self.location, Location::Folder(at) if at == path)
@@ -613,8 +625,9 @@ mod tests {
 
     use iced::futures::{FutureExt, StreamExt};
     use iced::time::Instant;
+    use matcha_iced::lsp::client::Events;
 
-    use super::{Instruction, Message, State, shorten};
+    use super::{Instruction, Location, Message, State, shorten};
     use crate::analyzer::{Analyzer, Workspace};
     use crate::core::folder::Path;
     use crate::core::{Program, Settings, Uniforms};
@@ -623,7 +636,7 @@ mod tests {
     #[test]
     fn a_cancelled_open_keeps_unsaved_changes() {
         let (mut analyzer, _events) = Analyzer::start(Workspace::Scratch);
-        let mut document = State::new("", &Settings::default());
+        let mut document = State::new(&Settings::default());
         document.dirty = true;
 
         let action = document.update(
@@ -641,7 +654,7 @@ mod tests {
     #[test]
     fn a_failed_open_is_reported() {
         let (mut analyzer, _events) = Analyzer::start(Workspace::Scratch);
-        let mut document = State::new("", &Settings::default());
+        let mut document = State::new(&Settings::default());
         let error = file::Error::Io(Arc::new(std::io::Error::other("disk on fire")));
 
         let _ = document.update(
@@ -657,7 +670,7 @@ mod tests {
     #[test]
     fn a_new_file_starts_from_a_shader_that_compiles() {
         let (mut analyzer, _events) = Analyzer::start(Workspace::Scratch);
-        let mut document = State::new("", &Settings::default());
+        let mut document = State::new(&Settings::default());
         document.dirty = true;
 
         let action = document.update(
@@ -679,8 +692,13 @@ mod tests {
     #[test]
     fn typing_in_a_folder_file_marks_it_dirty_without_changing_the_preview() {
         let (mut analyzer, _events) = Analyzer::start(Workspace::Scratch);
-        let mut document =
-            State::folder(Path::new("main.wesl").unwrap(), "a", &Settings::default());
+        let mut document = State::new(&Settings::default());
+        document.open(
+            Location::Folder(Path::new("main.wesl").unwrap()),
+            "a",
+            &mut analyzer,
+            &Settings::default(),
+        );
         let typed = Message::Editor(matcha_iced::Event::Editor(matcha_iced::Action::Type('x')));
 
         let action = document.update(typed, Instant::now(), &mut analyzer, &Settings::default());
@@ -711,8 +729,13 @@ mod tests {
     #[test]
     fn an_opened_file_is_analyzed_in_place_of_the_previous_shader() {
         let (mut analyzer, mut events) = Analyzer::start(Workspace::Scratch);
-        let mut document = State::new("fn f() -> i32 { return 1; }", &Settings::default());
-        document.attach(&mut analyzer);
+        let mut document = State::new(&Settings::default());
+        document.open(
+            Location::Untitled,
+            "fn f() -> i32 { return 1; }",
+            &mut analyzer,
+            &Settings::default(),
+        );
 
         let opened = Ok((
             file::Name::from("/shaders/broken.wgsl"),
@@ -726,13 +749,60 @@ mod tests {
         );
         assert!(matches!(action.instruction, Some(Instruction::Changed)));
 
+        wait_for_an_error(&mut document, &mut analyzer, &mut events);
+    }
+
+    #[test]
+    fn a_closed_document_leaves_its_name_to_the_next_one() {
+        let (mut analyzer, mut events) = Analyzer::start(Workspace::Scratch);
+        let settings = Settings::default();
+        let broken = "fn f() -> i32 { return 1.0; }";
+        let mut closed = State::new(&settings);
+        closed.open(Location::Untitled, broken, &mut analyzer, &settings);
+        wait_for_an_error(&mut closed, &mut analyzer, &mut events);
+
+        closed.close(&mut analyzer, &settings);
+        assert_eq!(closed.content(), "");
+        assert!(!closed.is_dirty());
+        assert_eq!(closed.problems.errors, 0);
+
+        // The analyzer refuses a name still in use, and then reports nothing.
+        let mut next = State::new(&settings);
+        next.open(Location::Untitled, broken, &mut analyzer, &settings);
+        wait_for_an_error(&mut next, &mut analyzer, &mut events);
+    }
+
+    #[test]
+    fn a_file_opened_after_a_read_only_one_can_be_edited() {
+        let (mut analyzer, _events) = Analyzer::start(Workspace::Scratch);
+        let settings = Settings::default();
+        let mut document = State::new(&settings);
+        let typed = Message::Editor(matcha_iced::Event::Editor(matcha_iced::Action::Type('x')));
+
+        let generated = Path::new(".bulin/bulin/package.wesl").unwrap();
+        document.open(Location::Folder(generated), "a", &mut analyzer, &settings);
+        let _ = document.update(typed.clone(), Instant::now(), &mut analyzer, &settings);
+        assert_eq!(document.content(), "a");
+        assert_eq!(document.label(), ".bulin/bulin/package.wesl");
+
+        let file = file::Name::from("/shaders/b.wesl");
+        document.open(Location::File(file), "b", &mut analyzer, &settings);
+        let action = document.update(typed, Instant::now(), &mut analyzer, &settings);
+        assert!(matches!(action.instruction, Some(Instruction::Changed)));
+        assert_eq!(document.content(), "xb");
+        assert!(document.is_dirty());
+        assert_eq!(document.label(), "/shaders/b.wesl");
+    }
+
+    /// Applies the server's events until it reports an error in `document`, for at most 30 s.
+    fn wait_for_an_error(document: &mut State, analyzer: &mut Analyzer, events: &mut Events) {
         let deadline = Instant::now() + Duration::from_secs(30);
         while document.problems.errors == 0 {
             assert!(Instant::now() < deadline, "no error within 30 s");
 
             match events.next().now_or_never() {
                 Some(Some(event)) => {
-                    let _ = document.lsp(&mut analyzer, event);
+                    let _ = document.lsp(analyzer, event);
                 }
                 Some(None) => panic!("the server stopped"),
                 None => thread::sleep(Duration::from_millis(10)),

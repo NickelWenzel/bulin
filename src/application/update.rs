@@ -438,9 +438,9 @@ impl Application {
                 });
 
                 // The analyzer starts before the folder queues its first writes, so their changes
-                // reach it. The scan opens the main file and attaches it then.
+                // reach it. Until the scan opens the main file, no file is open.
                 let events = self.restart(analyzer::Workspace::Folder(handle.clone()));
-                self.document = document::State::new("", &self.settings);
+                self.document.close(&mut self.analyzer, &self.settings);
                 self.uniforms = uniforms::State::new(settings.uniforms.clone(), settings.clock);
                 let (state, task) = folder::State::new(handle, self.sessions, settings, locked);
                 self.mode = Mode::Folder(Box::new(state));
@@ -650,9 +650,12 @@ impl Application {
 
     /// Makes `project`, saved in `file` when it is, what the editor works on.
     pub(super) fn load(&mut self, file: Option<file::Name>, project: core::Project) {
-        self.document.detach(&mut self.analyzer);
-        self.document = document::State::new(&project.shader, &self.settings);
-        self.document.attach(&mut self.analyzer);
+        self.document.open(
+            document::Location::Untitled,
+            &project.shader,
+            &mut self.analyzer,
+            &self.settings,
+        );
         self.uniforms = uniforms::State::new(project.uniforms, project.clock);
         self.mode = Mode::Project {
             file,
