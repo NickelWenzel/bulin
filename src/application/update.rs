@@ -15,45 +15,12 @@ impl Application {
     fn react(&mut self, message: Message, now: Instant) -> Task<Message> {
         match message {
             Message::Document(message) => {
-                // Replacing the document waits for an answer when something is unsaved.
-                if matches!(message, document::Message::NewFile) {
-                    return self.ask(Pending::NewFile, now);
-                }
-                if matches!(message, document::Message::OpenFile) {
-                    return self.ask(Pending::OpenFile, now);
-                }
-                // A document dialog answering after a project switch would land in the new project.
-                let file_action = matches!(
-                    message,
-                    document::Message::SaveFile | document::Message::SaveFileAs
-                );
-                if file_action && self.refuse() {
-                    return Task::none();
-                }
-                // Only folder files save in a folder: the placeholder before the main file opens
-                // has nowhere to go.
-                if matches!(message, document::Message::SaveFile)
-                    && matches!(self.mode, Mode::Folder(_))
-                    && !matches!(self.document.location(), document::Location::Folder(_))
-                {
-                    return Task::none();
-                }
                 let action = self
                     .document
                     .update(message, now, &mut self.analyzer, &self.settings);
                 let task = action.task.map(Message::Document);
                 match action.instruction {
                     Some(document::Instruction::Changed) => self.program_changed(),
-                    Some(document::Instruction::Save { path, text, base }) => {
-                        if let Mode::Folder(state) = &mut self.mode {
-                            match state.save(path, text, base) {
-                                Ok(save) => {
-                                    return Task::batch([task, save.map(Message::Folder)]);
-                                }
-                                Err(reason) => self.notice = Some(reason),
-                            }
-                        }
-                    }
                     Some(document::Instruction::FileSaved(result)) => {
                         // Only a Save answered at a prompt waits for the file; a failed or
                         // cancelled save leaves what waits undone.
@@ -62,11 +29,35 @@ impl Application {
                             .take_if(|drain| matches!(drain.step, Step::File))
                             && result.is_ok()
                         {
-                            let next = self.save_from(drain.then, Step::Project, now);
+                            let next = self.save_from(drain.then, Step::Project);
                             return Task::batch([task, next]);
                         }
                     }
                     None => {}
+                }
+                task
+            }
+            Message::Save => {
+                // A document dialog answering after a project switch would land in the new project.
+                if self.refuse() {
+                    return Task::none();
+                }
+                // Only folder files save in a folder: the placeholder before the main file opens
+                // has nowhere to go.
+                if matches!(self.mode, Mode::Folder(_))
+                    && !matches!(self.document.location(), document::Location::Folder(_))
+                {
+                    return Task::none();
+                }
+                let action = self.document.save();
+                let task = action.task.map(Message::Document);
+                if let Some(document::Save { path, text, base }) = action.instruction
+                    && let Mode::Folder(state) = &mut self.mode
+                {
+                    match state.save(path, text, base) {
+                        Ok(save) => return Task::batch([task, save.map(Message::Folder)]),
+                        Err(reason) => self.notice = Some(reason),
+                    }
                 }
                 task
             }
@@ -146,7 +137,7 @@ impl Application {
                     None => {}
                 }
                 // A completion can finish the queue whatever else it reports.
-                Task::batch([task, self.drain(now)])
+                Task::batch([task, self.drain()])
             }
             Message::Opener(message) => {
                 let action = self.opener.update(message);
@@ -175,7 +166,7 @@ impl Application {
                 };
                 // The window stays usable while the user picks, so what is unsaved may have
                 // changed.
-                Task::batch([task, self.ask(then, now)])
+                Task::batch([task, self.ask(then)])
             }
             Message::Prompt(answer) => {
                 let Some(prompt) = self.prompt.take() else {
@@ -184,23 +175,13 @@ impl Application {
                 let task = match (prompt, answer) {
                     (Prompt::Unsaved { then }, Answer::Save) => match &mut self.mode {
                         Mode::Folder(state) => {
-                            // Straight to the document: the prompt would refuse its save.
-                            let action = self.document.update(
-                                document::Message::SaveFile,
-                                now,
-                                &mut self.analyzer,
-                                &self.settings,
-                            );
+                            let action = self.document.save();
                             let mut tasks = vec![action.task.map(Message::Document)];
                             let saved = match action.instruction {
-                                Some(document::Instruction::Save { path, text, base }) => {
+                                Some(document::Save { path, text, base }) => {
                                     state.save(path, text, base)
                                 }
-                                Some(
-                                    document::Instruction::Changed
-                                    | document::Instruction::FileSaved(_),
-                                )
-                                | None => Ok(Task::none()),
+                                None => Ok(Task::none()),
                             };
                             match saved {
                                 Ok(save) => {
@@ -219,15 +200,15 @@ impl Application {
                                         then,
                                         step: Step::Queue,
                                     });
-                                    tasks.push(self.drain(now));
+                                    tasks.push(self.drain());
                                 }
                                 Err(reason) => self.notice = Some(reason),
                             }
                             Task::batch(tasks)
                         }
-                        Mode::Project { .. } => self.save_from(then, Step::File, now),
+                        Mode::Project { .. } => self.save_from(then, Step::File),
                     },
-                    (Prompt::Unsaved { then }, Answer::Discard) => self.start(then, now),
+                    (Prompt::Unsaved { then }, Answer::Discard) => self.start(then),
                     (
                         Prompt::Unsaved { .. },
                         Answer::Cancel
@@ -349,10 +330,25 @@ impl Application {
                             now,
                         );
                     }
-                    menu::Message::OpenFile => Message::Document(document::Message::OpenFile),
-                    menu::Message::NewFile => Message::Document(document::Message::NewFile),
-                    menu::Message::SaveFile => Message::Document(document::Message::SaveFile),
-                    menu::Message::SaveFileAs => Message::Document(document::Message::SaveFileAs),
+                    menu::Message::OpenFile => {
+                        let task = self.ask(Pending::OpenFile);
+                        return Task::batch([operation::focus(EDITOR), task]);
+                    }
+                    menu::Message::NewFile => {
+                        let task = self.ask(Pending::NewFile);
+                        return Task::batch([operation::focus(EDITOR), task]);
+                    }
+                    menu::Message::SaveFile => Message::Save,
+                    menu::Message::SaveFileAs => {
+                        // Its dialog answering after a project switch would land in the new
+                        // project.
+                        let task = if self.refuse() {
+                            Task::none()
+                        } else {
+                            self.document.save_as().map(Message::Document)
+                        };
+                        return Task::batch([operation::focus(EDITOR), task]);
+                    }
                     menu::Message::Undo => Message::Document(document::Message::Undo),
                     menu::Message::Redo => Message::Document(document::Message::Redo),
                     menu::Message::OpenProject => Message::OpenProject,
@@ -409,7 +405,7 @@ impl Application {
                 if !matches!(self.mode, Mode::Folder(_)) {
                     return Task::none();
                 }
-                self.ask(Pending::CloseFolder, now)
+                self.ask(Pending::CloseFolder)
             }
             Message::FolderSettings {
                 session,
@@ -451,7 +447,7 @@ impl Application {
                 if !matches!(self.mode, Mode::Project { .. }) {
                     return Task::none();
                 }
-                self.ask(Pending::NewProject, now)
+                self.ask(Pending::NewProject)
             }
             Message::SaveProject => {
                 if self.refuse() {
@@ -497,12 +493,12 @@ impl Application {
                     .draining
                     .take_if(|drain| matches!(drain.step, Step::Project))
                 {
-                    Some(drain) if saved => self.start(drain.then, now),
+                    Some(drain) if saved => self.start(drain.then),
                     Some(_) | None => Task::none(),
                 }
             }
             // A question already open decides first.
-            Message::CloseRequested => self.ask(Pending::Quit, now),
+            Message::CloseRequested => self.ask(Pending::Quit),
             Message::Analyzer(generation, event) => {
                 // The client asserts an event is its own, and an event doesn't say whose it is.
                 if generation != self.analyzer.generation() {
@@ -511,9 +507,7 @@ impl Application {
                 let action = self.document.lsp(&mut self.analyzer, event);
                 match action.instruction {
                     Some(document::Instruction::Changed) => self.program_changed(),
-                    Some(document::Instruction::Save { .. })
-                    | Some(document::Instruction::FileSaved(_))
-                    | None => {}
+                    Some(document::Instruction::FileSaved(_)) | None => {}
                 }
                 action.task.map(Message::Document)
             }

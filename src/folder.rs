@@ -1524,13 +1524,8 @@ mod tests {
 
         /// Saves the document, returning the text the write carries.
         fn save(&mut self) -> String {
-            let action = self.document.update(
-                document::Message::SaveFile,
-                Instant::now(),
-                &mut self.analyzer,
-                &core::Settings::default(),
-            );
-            let Some(document::Instruction::Save { path, text, base }) = action.instruction else {
+            let action = self.document.save();
+            let Some(document::Save { path, text, base }) = action.instruction else {
                 panic!("a folder file saves through the folder");
             };
             let _ = self.state.save(path, text.clone(), base).unwrap();
@@ -2085,13 +2080,7 @@ mod tests {
         open.type_text("x");
         assert_eq!(open.document.content(), source);
         assert!(!open.document.is_dirty());
-        let action = open.document.update(
-            document::Message::SaveFile,
-            Instant::now(),
-            &mut open.analyzer,
-            &core::Settings::default(),
-        );
-        assert!(action.instruction.is_none());
+        assert!(open.document.save().instruction.is_none());
 
         open.open_read(uniforms.as_str(), Ok("old".to_owned()));
         open.wrote(

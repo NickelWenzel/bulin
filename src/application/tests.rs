@@ -3,10 +3,12 @@ use std::time::Duration;
 use std::{fs, thread};
 
 use iced::Task;
+use iced::advanced::subscription;
 use iced::advanced::widget::{Tree, tree};
-use iced::futures::{FutureExt, StreamExt};
-use iced::keyboard::{Key, Modifiers, key};
+use iced::futures::{FutureExt, StreamExt, stream};
+use iced::keyboard::{self, Key, Modifiers, key};
 use iced::time::Instant;
+use iced::{event, window};
 
 use tempfile::TempDir;
 
@@ -216,7 +218,7 @@ impl Driver {
     }
 
     fn save(&mut self) {
-        self.update(Message::Document(document::Message::SaveFile));
+        self.update(Message::Save);
     }
 
     fn is_folder(&self) -> bool {
@@ -1203,12 +1205,12 @@ fn each_prompt_with_each_continuation_in_a_project() {
         },
         Case {
             name: "open file",
-            trigger: |driver, _| driver.update(Message::Document(document::Message::OpenFile)),
+            trigger: |driver, _| driver.update(Message::Menu(menu::Message::OpenFile)),
             happened: |driver| driver.app.document.is_loading(),
         },
         Case {
             name: "new file",
-            trigger: |driver, _| driver.update(Message::Document(document::Message::NewFile)),
+            trigger: |driver, _| driver.update(Message::Menu(menu::Message::NewFile)),
             happened: |driver| {
                 matches!(driver.app.mode, Mode::Project { file: Some(_), .. })
                     && driver.app.document.content() == crate::core::program::DEFAULT_SOURCE
@@ -1520,6 +1522,220 @@ fn a_prompt_refuses_other_file_actions() {
     ));
     assert!(!driver.app.opener.is_busy());
     assert!(!driver.app.document.is_loading());
+}
+
+const FILE_ACTIONS: [menu::Message; 4] = [
+    menu::Message::NewFile,
+    menu::Message::OpenFile,
+    menu::Message::SaveFile,
+    menu::Message::SaveFileAs,
+];
+
+#[test]
+fn a_new_file_replaces_a_clean_project_at_once_and_is_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = Driver::new();
+    pick_project(&mut driver, &dir);
+    assert!(!driver.app.is_dirty());
+    driver.app.viewer.fail("stale".to_owned());
+
+    driver.update(Message::Menu(menu::Message::NewFile));
+
+    assert!(driver.app.prompt.is_none());
+    assert_eq!(
+        driver.app.document.content(),
+        crate::core::program::DEFAULT_SOURCE
+    );
+    assert_eq!(driver.app.viewer.error(), None);
+}
+
+#[test]
+fn opening_and_saving_an_untitled_file_show_a_dialog_at_once() {
+    for action in [
+        menu::Message::OpenFile,
+        menu::Message::SaveFile,
+        menu::Message::SaveFileAs,
+    ] {
+        let mut driver = Driver::new();
+
+        driver.update(Message::Menu(action.clone()));
+
+        assert!(driver.app.prompt.is_none(), "{action:?}");
+        assert!(driver.app.document.is_loading(), "{action:?}");
+    }
+}
+
+#[test]
+fn save_writes_the_open_file_and_save_as_asks_where() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = Driver::new();
+    let file = dirty_file(&mut driver, &dir);
+
+    driver.save();
+    for message in driver.outputs() {
+        driver.update(message);
+    }
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        format!("// edited\n{LIB}")
+    );
+    assert!(!driver.app.document.is_dirty());
+    assert!(!driver.app.document.is_loading());
+
+    driver.type_text("// more\n");
+    driver.update(Message::Menu(menu::Message::SaveFileAs));
+    assert!(driver.app.document.is_loading());
+    assert!(driver.app.prompt.is_none(), "saving never asks");
+}
+
+#[test]
+fn an_open_dialog_refuses_file_actions_silently() {
+    let mut driver = Driver::new();
+    driver.update(Message::Menu(menu::Message::OpenFile));
+    driver.type_text("// edited\n");
+    let edited = driver.app.document.content();
+
+    for action in FILE_ACTIONS {
+        driver.update(Message::Menu(action.clone()));
+        assert_eq!(driver.task.units(), 1, "{action:?} only returns focus");
+        assert!(driver.app.prompt.is_none(), "{action:?}");
+        assert_eq!(driver.app.notice, None, "{action:?}");
+        assert_eq!(driver.app.document.content(), edited, "{action:?}");
+    }
+    driver.save();
+    assert_eq!(driver.task.units(), 0);
+}
+
+#[test]
+fn a_question_refuses_file_actions_silently() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = Driver::new();
+    let _ = dirty_project(&mut driver, &dir);
+    let edited = driver.app.document.content();
+    driver.update(Message::CloseRequested);
+
+    for action in FILE_ACTIONS {
+        driver.update(Message::Menu(action.clone()));
+        assert!(
+            matches!(
+                driver.app.prompt,
+                Some(Prompt::Unsaved {
+                    then: Pending::Quit
+                })
+            ),
+            "{action:?}"
+        );
+        assert_eq!(driver.app.notice, None, "{action:?}");
+        assert!(!driver.app.document.is_loading(), "{action:?}");
+        assert_eq!(driver.app.document.content(), edited, "{action:?}");
+    }
+}
+
+#[test]
+fn a_folder_being_left_refuses_file_actions_and_says_why() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    driver.update(Message::CloseRequested);
+    driver.type_text("// edited\n");
+
+    for action in FILE_ACTIONS {
+        driver.app.notice = None;
+        driver.update(Message::Menu(action.clone()));
+        assert_eq!(driver.app.notice.as_deref(), Some(DRAINING), "{action:?}");
+        assert!(driver.app.prompt.is_none(), "{action:?}");
+        assert!(!driver.app.document.is_loading(), "{action:?}");
+    }
+
+    assert_eq!(driver.pump(), [SETTINGS], "the document isn't written");
+    assert!(driver.exits());
+}
+
+#[test]
+fn save_in_a_folder_without_an_open_file_does_nothing() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.open(&dir);
+    driver.pump();
+    driver.app.notice = None;
+
+    driver.save();
+
+    assert_eq!(driver.task.units(), 0);
+    assert!(state(&driver).in_flight().is_none());
+    assert!(!driver.app.document.is_loading());
+    assert_eq!(driver.app.notice, None);
+}
+
+#[test]
+fn save_leaves_a_read_only_document_alone() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    driver.explore(explorer::Message::Open(path(".bulin/bulin/package.wesl")));
+    for message in driver.outputs() {
+        driver.update(message);
+    }
+    assert!(is_at(&driver, ".bulin/bulin/package.wesl"));
+
+    driver.save();
+
+    assert_eq!(driver.task.units(), 0);
+    assert!(state(&driver).in_flight().is_none());
+    assert_eq!(driver.app.notice, None);
+}
+
+/// What the app's subscriptions send when `key` is pressed with `modifiers` and a widget takes
+/// it.
+fn captured_press(driver: &Driver, key: &str, modifiers: Modifiers) -> Vec<Message> {
+    let event = subscription::Event::Interaction {
+        window: window::Id::unique(),
+        event: iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Character(key.into()),
+            modified_key: Key::Character(key.into()),
+            physical_key: key::Physical::Code(key::Code::KeyS),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        }),
+        status: event::Status::Captured,
+    };
+    let _runtime = driver.runtime.enter();
+    let mut messages = Vec::new();
+    for recipe in subscription::into_recipes(driver.app.subscription()) {
+        let mut stream = recipe.stream(stream::iter([event.clone()]).boxed());
+        while let Some(Some(message)) = stream.next().now_or_never() {
+            messages.push(message);
+        }
+    }
+    messages
+}
+
+#[test]
+fn ctrl_s_saves_even_when_the_editor_takes_the_key() {
+    let mut driver = Driver::new();
+    let saves = |messages: Vec<Message>| {
+        messages
+            .iter()
+            .filter(|message| matches!(message, Message::Save))
+            .count()
+    };
+
+    assert_eq!(saves(captured_press(&driver, "s", Modifiers::COMMAND)), 1);
+    assert_eq!(saves(captured_press(&driver, "s", Modifiers::empty())), 0);
+    assert_eq!(saves(captured_press(&driver, "d", Modifiers::COMMAND)), 0);
+
+    driver.update(Message::Menu(menu::Message::Settings));
+    assert_eq!(saves(captured_press(&driver, "s", Modifiers::COMMAND)), 1);
+    driver.update(Message::Settings(settings::Message::Record(
+        core::settings::Command::ToggleWhitespace,
+    )));
+    assert_eq!(
+        saves(captured_press(&driver, "s", Modifiers::COMMAND)),
+        0,
+        "the chord is being recorded"
+    );
 }
 
 #[test]

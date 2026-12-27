@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use iced::Task;
-use iced::time::Instant;
 
 use super::{Application, DRAINING, Message, Mode};
 use crate::core::folder::same_text;
@@ -116,7 +115,7 @@ impl Application {
     }
 
     /// Does `then` unless the app is busy, asking first when it would replace unsaved changes.
-    pub(super) fn ask(&mut self, then: Pending, now: Instant) -> Task<Message> {
+    pub(super) fn ask(&mut self, then: Pending) -> Task<Message> {
         if self.refuse() {
             return Task::none();
         }
@@ -124,7 +123,7 @@ impl Application {
             self.raise(Prompt::Unsaved { then });
             return Task::none();
         }
-        self.start(then, now)
+        self.start(then)
     }
 
     /// Shows `prompt`, and has the folder leave its document alone until the user answers. A
@@ -139,36 +138,30 @@ impl Application {
     }
 
     /// Starts `then`. Leaving a folder first writes its settings and waits for its writes.
-    pub(super) fn start(&mut self, then: Pending, now: Instant) -> Task<Message> {
+    pub(super) fn start(&mut self, then: Pending) -> Task<Message> {
         let leave = match &mut self.mode {
             Mode::Folder(state) if then.leaves() => state
                 .leave(self.uniforms.uniforms(), self.uniforms.clock())
                 .map(Message::Folder),
-            Mode::Folder(_) | Mode::Project { .. } => return self.run(then, now),
+            Mode::Folder(_) | Mode::Project { .. } => return self.run(then),
         };
         self.draining = Some(Drain {
             then,
             step: Step::Queue,
         });
-        Task::batch([leave, self.drain(now)])
+        Task::batch([leave, self.drain()])
     }
 
     /// Saves what is unsaved from `step` on, the document's file before the project, then starts
     /// `then`. A failed or cancelled save leaves `then` undone.
-    pub(super) fn save_from(&mut self, then: Pending, step: Step, now: Instant) -> Task<Message> {
+    pub(super) fn save_from(&mut self, then: Pending, step: Step) -> Task<Message> {
         if matches!(step, Step::File) && self.is_file_dirty() {
             self.draining = Some(Drain {
                 then,
                 step: Step::File,
             });
             // Straight to the document: draining would refuse its save.
-            let action = self.document.update(
-                document::Message::SaveFile,
-                now,
-                &mut self.analyzer,
-                &self.settings,
-            );
-            return action.task.map(Message::Document);
+            return self.document.save().task.map(Message::Document);
         }
         if let Mode::Project { file, .. } = &self.mode
             && self.is_project_dirty()
@@ -180,11 +173,11 @@ impl Application {
             });
             return self.save_project(file);
         }
-        self.start(then, now)
+        self.start(then)
     }
 
     /// Runs what waits for the folder's writes, once they are done.
-    pub(super) fn drain(&mut self, now: Instant) -> Task<Message> {
+    pub(super) fn drain(&mut self) -> Task<Message> {
         if let Mode::Folder(state) = &self.mode
             && !state.is_idle()
         {
@@ -194,13 +187,13 @@ impl Application {
             .draining
             .take_if(|drain| matches!(drain.step, Step::Queue))
         {
-            Some(drain) => self.run(drain.then, now),
+            Some(drain) => self.run(drain.then),
             None => Task::none(),
         }
     }
 
     /// Does `then`, now that nothing unsaved or unwritten stands in its way.
-    fn run(&mut self, then: Pending, now: Instant) -> Task<Message> {
+    fn run(&mut self, then: Pending) -> Task<Message> {
         match then {
             Pending::OpenFolder(handle) => {
                 self.sessions += 1;
@@ -244,19 +237,11 @@ impl Application {
                 self.load(None, core::Project::untitled());
                 Task::none()
             }
-            Pending::OpenFile | Pending::NewFile => {
-                let message = if matches!(then, Pending::OpenFile) {
-                    document::Message::OpenFile
-                } else {
-                    document::Message::NewFile
-                };
-                let action = self
-                    .document
-                    .update(message, now, &mut self.analyzer, &self.settings);
-                if matches!(action.instruction, Some(document::Instruction::Changed)) {
-                    self.program_changed();
-                }
-                action.task.map(Message::Document)
+            Pending::OpenFile => self.document.open_file().map(Message::Document),
+            Pending::NewFile => {
+                self.document.new_file(&mut self.analyzer, &self.settings);
+                self.program_changed();
+                Task::none()
             }
             // Nothing queued after this runs.
             Pending::Quit => iced::exit(),

@@ -1,5 +1,5 @@
 use iced::time::Instant;
-use iced::{Subscription, Theme, event, keyboard};
+use iced::{Subscription, Theme};
 use matcha_core::{Severity, TreeSitterDef};
 use matcha_iced::keymap::Keymap;
 use matcha_iced::lsp::client;
@@ -83,11 +83,7 @@ pub enum Location {
 #[derive(Debug, Clone)]
 pub enum Message {
     Editor(Event),
-    NewFile,
-    OpenFile,
     FileOpened(Result<(file::Name, Arc<String>), file::Error>),
-    SaveFile,
-    SaveFileAs,
     /// Where the file was saved, with the text saved there.
     FileSaved(Result<(file::Name, String), file::Error>),
     Undo,
@@ -98,15 +94,16 @@ pub enum Instruction {
     /// The document's text changed. A folder file never says so: the preview follows what is
     /// saved.
     Changed,
-    /// Save the folder file `path` with `text`, which was `base` when last loaded or saved.
-    Save {
-        path: Path,
-        text: String,
-        base: Option<String>,
-    },
     /// Saving to a file picked in a dialog ended: it succeeded, or why not, a closed dialog
     /// included.
     FileSaved(Result<(), String>),
+}
+
+/// The folder file `path` to write with `text`, which was `base` when last loaded or saved.
+pub struct Save {
+    pub path: Path,
+    pub text: String,
+    pub base: Option<String>,
 }
 
 impl State {
@@ -136,6 +133,69 @@ impl State {
     pub fn close(&mut self, analyzer: &mut Analyzer, settings: &core::Settings) {
         self.detach(analyzer);
         *self = Self::new(settings);
+    }
+
+    /// Replaces the document with an untitled one holding the default shader, unless a file
+    /// dialog is open.
+    pub fn new_file(&mut self, analyzer: &mut Analyzer, settings: &core::Settings) {
+        if self.is_loading {
+            return;
+        }
+        self.open(
+            Location::Untitled,
+            core::program::DEFAULT_SOURCE,
+            analyzer,
+            settings,
+        );
+    }
+
+    /// Lets the user pick a file to replace the document with, unless a file dialog is open.
+    pub fn open_file(&mut self) -> Task<Message> {
+        if self.is_loading {
+            return Task::none();
+        }
+        self.is_loading = true;
+        self.failure = None;
+
+        Task::perform(file::open_file(), Message::FileOpened)
+    }
+
+    /// Saves the document: a folder file through the folder, which the instruction asks for, and
+    /// any other to its file, or where the user says when it has none. Does nothing while a file
+    /// dialog is open or for a read-only document.
+    pub fn save(&mut self) -> Action<Save, Message> {
+        if self.is_loading || self.read_only {
+            return Action::none();
+        }
+        self.failure = None;
+        let file = match &self.location {
+            Location::Folder(path) => {
+                return Action::instruction(Save {
+                    path: path.clone(),
+                    text: self.content(),
+                    base: self.base.clone(),
+                });
+            }
+            Location::File(file) => Some(file.clone()),
+            Location::Untitled => None,
+        };
+        self.is_loading = true;
+
+        Action::task(Task::perform(
+            save(file, self.content()),
+            Message::FileSaved,
+        ))
+    }
+
+    /// Saves the document where the user says, unless a file dialog is open.
+    pub fn save_as(&mut self) -> Task<Message> {
+        if self.is_loading {
+            return Task::none();
+        }
+        self.is_loading = true;
+        self.failure = None;
+
+        Task::perform(save(None, self.content()), Message::FileSaved)
     }
 
     /// Makes the editor follow `settings`, keeping its document.
@@ -226,29 +286,6 @@ impl State {
                 analyzer,
                 settings,
             ),
-            Message::NewFile => {
-                if self.is_loading {
-                    return Action::none();
-                }
-                self.open(
-                    Location::Untitled,
-                    core::program::DEFAULT_SOURCE,
-                    analyzer,
-                    settings,
-                );
-
-                Action::instruction(Instruction::Changed)
-            }
-            Message::OpenFile => {
-                if self.is_loading {
-                    Action::none()
-                } else {
-                    self.is_loading = true;
-                    self.failure = None;
-
-                    Action::task(Task::perform(file::open_file(), Message::FileOpened))
-                }
-            }
             Message::FileOpened(result) => {
                 self.is_loading = false;
 
@@ -262,42 +299,6 @@ impl State {
                         self.failure = Some(format!("Could not open the shader: {error}"));
                         Action::none()
                     }
-                }
-            }
-            Message::SaveFile => {
-                if self.is_loading || self.read_only {
-                    return Action::none();
-                }
-                self.failure = None;
-                let file = match &self.location {
-                    Location::Folder(path) => {
-                        return Action::instruction(Instruction::Save {
-                            path: path.clone(),
-                            text: self.content(),
-                            base: self.base.clone(),
-                        });
-                    }
-                    Location::File(file) => Some(file.clone()),
-                    Location::Untitled => None,
-                };
-                self.is_loading = true;
-
-                Action::task(Task::perform(
-                    save(file, self.content()),
-                    Message::FileSaved,
-                ))
-            }
-            Message::SaveFileAs => {
-                if self.is_loading {
-                    Action::none()
-                } else {
-                    self.is_loading = true;
-                    self.failure = None;
-
-                    Action::task(Task::perform(
-                        save(None, self.content()),
-                        Message::FileSaved,
-                    ))
                 }
             }
             Message::FileSaved(result) => {
@@ -429,17 +430,7 @@ impl State {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        Subscription::batch([
-            self.editor.subscription().map(Message::Editor),
-            event::listen_with(|event, _status, _window| match event {
-                iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
-                    if modifiers.command() && key.as_ref() == keyboard::Key::Character("s") =>
-                {
-                    Some(Message::SaveFile)
-                }
-                _ => None,
-            }),
-        ])
+        self.editor.subscription().map(Message::Editor)
     }
 
     // matches the bundled Matcha Dark syntax theme
@@ -673,14 +664,8 @@ mod tests {
         let mut document = State::new(&Settings::default());
         document.dirty = true;
 
-        let action = document.update(
-            Message::NewFile,
-            Instant::now(),
-            &mut analyzer,
-            &Settings::default(),
-        );
+        document.new_file(&mut analyzer, &Settings::default());
 
-        assert!(matches!(action.instruction, Some(Instruction::Changed)));
         assert!(!document.dirty);
         assert!(
             Program::project(document.content(), Uniforms::default(), None)
