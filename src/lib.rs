@@ -282,8 +282,12 @@ impl Application {
                     Some(document::Instruction::Changed) => self.program_changed(),
                     Some(document::Instruction::Save { path, text, base }) => {
                         if let Mode::Folder(state) = &mut self.mode {
-                            let save = state.save(path, text, base, &mut self.notice);
-                            return Task::batch([task, save.map(Message::Folder)]);
+                            match state.save(path, text, base) {
+                                Ok(save) => {
+                                    return Task::batch([task, save.map(Message::Folder)]);
+                                }
+                                Err(reason) => self.notice = Some(reason),
+                            }
                         }
                     }
                     Some(document::Instruction::FileSaved(result)) => {
@@ -355,14 +359,13 @@ impl Application {
                 let Mode::Folder(state) = &mut self.mode else {
                     return Task::none();
                 };
-                let mut notice = None;
                 let action = state.update(
                     message,
                     now,
                     &mut self.document,
                     running(&mut self.analyzer),
                     &self.settings,
-                    &mut notice,
+                    &mut self.notice,
                 );
                 let task = action.task.map(Message::Folder);
                 match action.instruction {
@@ -372,13 +375,11 @@ impl Application {
                         self.program_changed();
                         self.raise(prompt);
                     }
-                    Some(folder::Instruction::Drained) | None => {}
-                }
-                if notice.is_some() {
-                    self.notice = notice;
-                    // A notice while the writes finish tells of one that failed, so what waits
-                    // for them doesn't run.
-                    self.draining = None;
+                    Some(folder::Instruction::Failed(reason)) => {
+                        self.notice = Some(reason);
+                        self.draining = None;
+                    }
+                    None => {}
                 }
                 // A completion can finish the queue whatever else it reports.
                 Task::batch([task, self.drain(now)])
@@ -427,32 +428,36 @@ impl Application {
                                 &self.settings,
                             );
                             let mut tasks = vec![action.task.map(Message::Document)];
-                            let mut notice = None;
-                            if let Some(document::Instruction::Save { path, text, base }) =
-                                action.instruction
-                            {
-                                tasks.push(
-                                    state
-                                        .save(path, text, base, &mut notice)
-                                        .map(Message::Folder),
-                                );
-                            }
-                            if notice.is_some() {
-                                // The save was refused, so what waits for it doesn't run.
-                                self.notice = notice;
-                            } else {
-                                if then.leaves() {
-                                    tasks.push(
-                                        state
-                                            .leave(self.uniforms.uniforms(), self.uniforms.clock())
-                                            .map(Message::Folder),
-                                    );
+                            let saved = match action.instruction {
+                                Some(document::Instruction::Save { path, text, base }) => {
+                                    state.save(path, text, base)
                                 }
-                                self.draining = Some(Drain {
-                                    then,
-                                    step: Step::Queue,
-                                });
-                                tasks.push(self.drain(now));
+                                Some(
+                                    document::Instruction::Changed
+                                    | document::Instruction::FileSaved(_),
+                                )
+                                | None => Ok(Task::none()),
+                            };
+                            match saved {
+                                Ok(save) => {
+                                    tasks.push(save.map(Message::Folder));
+                                    if then.leaves() {
+                                        tasks.push(
+                                            state
+                                                .leave(
+                                                    self.uniforms.uniforms(),
+                                                    self.uniforms.clock(),
+                                                )
+                                                .map(Message::Folder),
+                                        );
+                                    }
+                                    self.draining = Some(Drain {
+                                        then,
+                                        step: Step::Queue,
+                                    });
+                                    tasks.push(self.drain(now));
+                                }
+                                Err(reason) => self.notice = Some(reason),
                             }
                             Task::batch(tasks)
                         }
@@ -529,7 +534,11 @@ impl Application {
                 match action.instruction {
                     Some(folder::Instruction::Ask(prompt)) => self.raise(prompt),
                     Some(folder::Instruction::ProgramChanged) => self.program_changed(),
-                    Some(folder::Instruction::Drained) | None => {}
+                    Some(folder::Instruction::Failed(reason)) => {
+                        self.notice = Some(reason);
+                        self.draining = None;
+                    }
+                    None => {}
                 }
                 Task::batch([task, action.task.map(Message::Folder)])
             }
@@ -2046,6 +2055,301 @@ mod tests {
         assert!(!driver.exits());
         assert!(driver.app.draining.is_none());
         assert!(driver.app.prompt.is_none());
+        assert!(driver.app.is_dirty());
+    }
+
+    /// Refuses the folder's write in flight, as storage does where bulin may not write.
+    fn refuse(driver: &mut Driver) {
+        let write = in_flight(driver).unwrap();
+        driver.update(Message::Folder(folder::Message::Wrote {
+            session: driver.app.sessions,
+            path: write.path,
+            text: write.text,
+            expect: write.expect,
+            result: Err(folder::Error::Denied("read-only".to_owned())),
+        }));
+    }
+
+    /// Quits with unsaved changes to `file` of a folder that already refused one of bulin's own
+    /// writes, answers Save, and has that save refused too.
+    fn quit_with_a_refused_save(file: &str) {
+        let dir = folder();
+        fs::create_dir(dir.path().join("target")).unwrap();
+        fs::write(dir.path().join("target/built.wesl"), OTHER).unwrap();
+        let mut driver = Driver::new();
+        driver.enter(&dir);
+        driver.explore(explorer::Message::Open(path(file)));
+        for message in driver.outputs() {
+            driver.update(message);
+        }
+        assert!(is_at(&driver, file));
+
+        driver.explore(explorer::Message::SetMain(path("lib.wesl")));
+        refuse(&mut driver);
+        assert!(driver.app.notice.take().is_some());
+        assert!(in_flight(&driver).is_none());
+
+        driver.type_text("// edited\n");
+        driver.update(Message::CloseRequested);
+        driver.answer(Answer::Save);
+        assert!(driver.app.draining.is_some());
+        assert_eq!(in_flight(&driver).unwrap().path, path(file));
+        refuse(&mut driver);
+
+        assert!(!driver.exits(), "the document is still unsaved");
+        assert_eq!(
+            driver.app.notice,
+            Some(format!(
+                "Could not save {file}: bulin may not write there (read-only)"
+            ))
+        );
+        assert!(driver.app.draining.is_none());
+        assert!(driver.app.is_dirty());
+
+        driver.update(Message::CloseRequested);
+        driver.answer(Answer::Discard);
+        assert!(driver.exits(), "giving the changes up still leaves");
+    }
+
+    #[test]
+    fn a_save_refused_after_another_refusal_cancels_quit() {
+        quit_with_a_refused_save("main.wesl");
+    }
+
+    #[test]
+    fn a_refused_save_in_a_skipped_directory_cancels_quit() {
+        quit_with_a_refused_save("target/built.wesl");
+    }
+
+    #[test]
+    fn a_conflict_on_the_open_manifest_cancels_quit_and_asks() {
+        let dir = folder();
+        let mut driver = Driver::new();
+        driver.enter(&dir);
+        driver.explore(explorer::Message::Open(path("wesl.toml")));
+        assert!(is_at(&driver, "wesl.toml"));
+        driver.type_text("# edited\n");
+        fs::write(dir.path().join("wesl.toml"), "# theirs\n").unwrap();
+
+        driver.update(Message::CloseRequested);
+        driver.answer(Answer::Save);
+        driver.pump();
+
+        assert!(!driver.exits(), "the document is still unsaved");
+        assert!(matches!(
+            &driver.app.prompt,
+            Some(Prompt::Conflict { path: asked, deleted: false }) if *asked == path("wesl.toml")
+        ));
+        assert!(driver.app.draining.is_none());
+        assert!(driver.app.is_dirty());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("wesl.toml")).unwrap(),
+            "# theirs\n"
+        );
+    }
+
+    #[test]
+    fn recreating_a_deleted_manifest_asks_when_one_appeared() {
+        let dir = folder();
+        let mut driver = Driver::new();
+        driver.enter(&dir);
+        driver.explore(explorer::Message::Open(path("wesl.toml")));
+        driver.changes(vec![Change::Removed(path("wesl.toml"))]);
+        driver.answer(Answer::KeepMine);
+        fs::write(dir.path().join("wesl.toml"), "# theirs\n").unwrap();
+
+        // The write looks like the one bulin makes on opening a folder.
+        driver.save();
+        let write = in_flight(&driver).unwrap();
+        assert_eq!(write.expect, Expect::Missing);
+        assert_eq!(write.text, crate::core::folder::root_manifest());
+        driver.pump();
+
+        assert!(matches!(
+            driver.app.prompt,
+            Some(Prompt::Conflict { deleted: false, .. })
+        ));
+        assert!(driver.app.is_dirty());
+    }
+
+    #[test]
+    fn a_folder_with_its_own_manifest_opens_silently() {
+        let dir = folder();
+        let manifest = format!("# mine\n{}", crate::core::folder::root_manifest());
+        fs::write(dir.path().join("wesl.toml"), &manifest).unwrap();
+        let mut driver = Driver::new();
+
+        driver.enter(&dir);
+
+        assert_eq!(driver.app.notice, None);
+        assert!(driver.app.prompt.is_none());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("wesl.toml")).unwrap(),
+            manifest
+        );
+    }
+
+    #[test]
+    fn a_read_only_folder_tells_once_and_can_be_left() {
+        let dir = folder();
+        let mut driver = Driver::new();
+        driver.open(&dir);
+
+        refuse(&mut driver);
+        let notice = driver.app.notice.take().unwrap();
+        assert!(
+            notice.starts_with("bulin may not write to this folder (read-only)"),
+            "{notice}"
+        );
+
+        driver.update(Message::CloseRequested);
+        assert!(!driver.exits(), "the opening writes are still queued");
+        while in_flight(&driver).is_some() {
+            refuse(&mut driver);
+        }
+        assert_eq!(driver.app.notice, None);
+        assert!(driver.exits());
+    }
+
+    #[test]
+    fn settings_refused_on_leaving_cancel_only_the_first_quit() {
+        let dir = folder();
+        let mut driver = Driver::new();
+        driver.enter(&dir);
+
+        driver.update(Message::CloseRequested);
+        assert_eq!(in_flight(&driver).unwrap().path, path(SETTINGS));
+        refuse(&mut driver);
+        assert!(!driver.exits());
+        assert!(driver.app.notice.is_some());
+        assert!(driver.app.draining.is_none());
+
+        driver.update(Message::CloseRequested);
+        assert!(driver.exits());
+    }
+
+    #[test]
+    fn every_refused_creation_is_reported() {
+        let dir = folder();
+        let mut driver = Driver::new();
+        driver.enter(&dir);
+
+        for file in ["a.wesl", "b.wesl"] {
+            driver.explore(explorer::Message::NewFile(None));
+            driver.explore(explorer::Message::Edited(file.to_owned()));
+            driver.explore(explorer::Message::Submit);
+            refuse(&mut driver);
+            let notice = driver.app.notice.take().unwrap();
+            assert!(
+                notice.starts_with(&format!("Could not save {file}: ")),
+                "{notice}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_overwrite_is_reported() {
+        let dir = folder();
+        let mut driver = Driver::new();
+        driver.enter(&dir);
+        driver.explore(explorer::Message::SetMain(path("lib.wesl")));
+        refuse(&mut driver);
+        driver.app.notice = None;
+        fs::write(dir.path().join("main.wesl"), "// theirs\n").unwrap();
+        driver.type_text("// edited\n");
+        driver.save();
+        driver.pump();
+
+        driver.answer(Answer::Overwrite);
+        refuse(&mut driver);
+
+        let notice = driver.app.notice.as_deref().unwrap();
+        assert!(notice.starts_with("Could not save main.wesl: "), "{notice}");
+        assert!(driver.app.is_dirty());
+    }
+
+    #[test]
+    fn a_failed_explorer_op_cancels_quit() {
+        type Operation = fn(&mut Driver);
+        let operations: [(Operation, &str); 3] = [
+            (
+                |driver| {
+                    driver.explore(explorer::Message::NewFolder(None));
+                    driver.explore(explorer::Message::Edited("shaders".to_owned()));
+                    driver.explore(explorer::Message::Submit);
+                },
+                "Could not create shaders: ",
+            ),
+            (
+                |driver| rename(driver, "other.wesl", "moved.wesl"),
+                "Could not rename other.wesl: ",
+            ),
+            (
+                |driver| delete(driver, "other.wesl", Answer::Delete),
+                "Could not delete other.wesl: ",
+            ),
+        ];
+
+        for (operation, reason) in operations {
+            let dir = folder();
+            let mut driver = Driver::new();
+            driver.enter(&dir);
+            fs::create_dir(dir.path().join("shaders")).unwrap();
+            fs::remove_file(dir.path().join("other.wesl")).unwrap();
+
+            operation(&mut driver);
+            driver.update(Message::CloseRequested);
+            assert!(driver.app.draining.is_some(), "{reason}");
+            driver.pump();
+
+            assert!(!driver.exits(), "{reason}");
+            let notice = driver.app.notice.as_deref().unwrap();
+            assert!(notice.starts_with(reason), "{notice}");
+            assert!(driver.app.draining.is_none(), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_failure_outside_the_queue_doesnt_cancel_quit() {
+        let dir = folder();
+        let mut driver = Driver::new();
+        driver.enter(&dir);
+
+        driver.update(Message::CloseRequested);
+        driver.update(Message::Folder(folder::Message::Listed {
+            session: driver.app.sessions,
+            dir: None,
+            result: Err(folder::Error::Io("disk on fire".to_owned())),
+        }));
+        assert_eq!(
+            driver.app.notice.as_deref(),
+            Some("Could not list the folder: disk on fire")
+        );
+
+        assert_eq!(driver.pump(), [SETTINGS]);
+        assert!(driver.exits());
+    }
+
+    #[test]
+    fn a_save_in_a_gone_folder_cancels_quit() {
+        let dir = folder();
+        let mut driver = Driver::new();
+        driver.enter(&dir);
+        driver.type_text("// edited\n");
+        driver.update(Message::Folder(folder::Message::Watched(
+            driver.app.sessions,
+            folder::Watched::Gone,
+        )));
+
+        driver.update(Message::CloseRequested);
+        driver.answer(Answer::Save);
+
+        assert!(!driver.exits());
+        assert_eq!(
+            driver.app.notice.as_deref(),
+            Some("main.wesl can't be saved: the folder is gone.")
+        );
+        assert!(driver.app.draining.is_none());
         assert!(driver.app.is_dirty());
     }
 
