@@ -70,7 +70,7 @@ pub enum Mode {
 #[derive(Debug, Clone)]
 pub enum Message {
     Document(document::Message),
-    /// Save the document, which Ctrl+S and the menu ask for.
+    /// Save the document, which Ctrl+S asks for.
     Save,
     Uniforms(uniforms::Message),
     Layout(layout::Message),
@@ -82,17 +82,11 @@ pub enum Message {
     Escape,
     Menu(menu::Message),
     Settings(settings::Message),
-    OpenProject,
-    OpenFolder,
-    CloseFolder,
     FolderSettings {
         session: u64,
         handle: folder::Handle,
         result: Result<String, folder::Error>,
     },
-    NewProject,
-    SaveProject,
-    SaveProjectAs,
     /// Where the project was saved, with the shader and uniforms saved there.
     ProjectSaved(Result<(file::Name, String, core::Uniforms), file::Error>),
     /// The user asked to close the window.
