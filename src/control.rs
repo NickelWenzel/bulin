@@ -4,5 +4,6 @@ pub mod context;
 pub mod outside;
 pub mod pad;
 pub mod popover;
+pub mod reveal;
 pub mod scrub;
 pub mod trackball;

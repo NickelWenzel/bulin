@@ -1963,21 +1963,21 @@ fn settings_and_find_from_the_menu_dont_return_focus_to_the_editor() {
     }
 }
 
-/// What the app's subscriptions send when `key` is pressed with `modifiers` and a widget takes
-/// it.
-fn captured_press(driver: &Driver, key: &str, modifiers: Modifiers) -> Vec<Message> {
+/// What the app's subscriptions send when `key` is pressed with `modifiers`, where `status` tells
+/// whether a widget takes it.
+fn press(driver: &Driver, key: Key, modifiers: Modifiers, status: event::Status) -> Vec<Message> {
     let event = subscription::Event::Interaction {
         window: window::Id::unique(),
         event: iced::Event::Keyboard(keyboard::Event::KeyPressed {
-            key: Key::Character(key.into()),
-            modified_key: Key::Character(key.into()),
+            key: key.clone(),
+            modified_key: key,
             physical_key: key::Physical::Code(key::Code::KeyS),
             location: keyboard::Location::Standard,
             modifiers,
             text: None,
             repeat: false,
         }),
-        status: event::Status::Captured,
+        status,
     };
     let _runtime = driver.runtime.enter();
     let mut messages = Vec::new();
@@ -1993,27 +1993,65 @@ fn captured_press(driver: &Driver, key: &str, modifiers: Modifiers) -> Vec<Messa
 #[test]
 fn ctrl_s_saves_even_when_the_editor_takes_the_key() {
     let mut driver = Driver::new();
-    let saves = |messages: Vec<Message>| {
-        messages
+    let saves = |driver: &Driver, key: &str, modifiers: Modifiers| {
+        let key = Key::Character(key.into());
+        press(driver, key, modifiers, event::Status::Captured)
             .iter()
             .filter(|message| matches!(message, Message::Save))
             .count()
     };
 
-    assert_eq!(saves(captured_press(&driver, "s", Modifiers::COMMAND)), 1);
-    assert_eq!(saves(captured_press(&driver, "s", Modifiers::empty())), 0);
-    assert_eq!(saves(captured_press(&driver, "d", Modifiers::COMMAND)), 0);
+    assert_eq!(saves(&driver, "s", Modifiers::COMMAND), 1);
+    assert_eq!(saves(&driver, "s", Modifiers::empty()), 0);
+    assert_eq!(saves(&driver, "d", Modifiers::COMMAND), 0);
 
     driver.update(Message::Menu(menu::Message::Settings));
-    assert_eq!(saves(captured_press(&driver, "s", Modifiers::COMMAND)), 1);
+    assert_eq!(saves(&driver, "s", Modifiers::COMMAND), 1);
     driver.update(Message::Settings(settings::Message::Record(
         core::settings::Command::ToggleWhitespace,
     )));
     assert_eq!(
-        saves(captured_press(&driver, "s", Modifiers::COMMAND)),
+        saves(&driver, "s", Modifiers::COMMAND),
         0,
         "the chord is being recorded"
     );
+}
+
+#[test]
+fn the_explorer_takes_the_arrow_keys_only_while_nothing_covers_it() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    let moves = |driver: &Driver, status: event::Status| {
+        let key = Key::Named(key::Named::ArrowDown);
+        press(driver, key, Modifiers::empty(), status)
+            .iter()
+            .filter(|message| {
+                matches!(
+                    message,
+                    Message::Folder(folder::Message::Explorer(explorer::Message::Next))
+                )
+            })
+            .count()
+    };
+    assert_eq!(moves(&driver, event::Status::Ignored), 0, "it has no focus");
+
+    driver.explore(explorer::Message::Open(path("lib.wesl")));
+    assert_eq!(moves(&driver, event::Status::Ignored), 1);
+    assert_eq!(
+        moves(&driver, event::Status::Captured),
+        0,
+        "the editor took it"
+    );
+
+    driver.explore(explorer::Message::Delete(path("lib.wesl")));
+    assert!(driver.app.prompt.is_some());
+    assert_eq!(moves(&driver, event::Status::Ignored), 0, "a question asks");
+    driver.answer(Answer::Cancel);
+    assert_eq!(moves(&driver, event::Status::Ignored), 1);
+
+    driver.update(Message::ShowMenu);
+    assert_eq!(moves(&driver, event::Status::Ignored), 0, "a modal is open");
 }
 
 #[test]

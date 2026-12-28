@@ -589,11 +589,12 @@ impl State {
         } else {
             Subscription::none()
         };
-        Subscription::batch([
-            watch,
-            due,
-            self.explorer.subscription().map(Message::Explorer),
-        ])
+        Subscription::batch([watch, due])
+    }
+
+    /// The keys the explorer takes, for while nothing covers it.
+    pub fn keys(&self) -> Subscription<Message> {
+        self.explorer.subscription().map(Message::Explorer)
     }
 
     /// Queues the user's save of `path` with `text`, which was `base` when last loaded or saved.

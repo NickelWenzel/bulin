@@ -1,10 +1,11 @@
 //! The sidebar listing an open folder: directories expand when clicked and are listed only then,
 //! and files open as the document. A context menu creates, renames and deletes files and
-//! directories and chooses the main file.
+//! directories and chooses the main file, and the arrow keys walk the entries.
 
 use std::collections::BTreeMap;
 
 use iced::advanced::text::{Position, Renderer as _};
+use iced::advanced::widget::operate;
 use iced::keyboard::{self, key};
 use iced::widget::{
     self, button, column, container, mouse_area, operation, row, rule, scrollable, space, text,
@@ -17,6 +18,7 @@ use iced::{
 use crate::action::Action;
 use crate::control::context::context;
 use crate::control::outside::outside;
+use crate::control::reveal::reveal;
 use crate::core::folder::{Change, Entry, Kind, Path};
 
 /// How wide the sidebar is.
@@ -38,6 +40,9 @@ const UNTITLED: &str = "untitled.wesl";
 /// The input a name is typed in.
 const INPUT: &str = "explorer-name";
 
+/// The scrollable holding the entries' rows.
+const ROWS: &str = "explorer-rows";
+
 pub struct State {
     /// The listing of each expanded directory, keyed by the directory with `None` for the folder
     /// itself, and `None` while it is being listed. A directory without a key is collapsed.
@@ -48,7 +53,7 @@ pub struct State {
     problem: Option<String>,
     /// What the open context menu is for, while one is open.
     menu: Option<Target>,
-    /// The entry clicked last, which the keys act on. It may be gone or hidden by now.
+    /// The entry clicked or reached with the arrow keys last, which the keys act on. It may be gone or hidden by now.
     selected: Option<Path>,
     /// Whether the last press was on the explorer, so it takes the keys no widget does.
     focused: bool,
@@ -99,6 +104,18 @@ pub enum Message {
     /// Start renaming the selected entry.
     RenameSelected,
     DeleteSelected,
+    /// Select the entry above the selected one.
+    Previous,
+    /// Select the entry below the selected one.
+    Next,
+    First,
+    Last,
+    /// Expand the selected directory, or select its first entry when it is expanded already.
+    Enter,
+    /// Collapse the selected directory, or select the directory holding the selected entry.
+    Leave,
+    /// Do what a click on the selected entry does.
+    Activate,
     /// The user pressed a button outside the explorer.
     Blurred,
 }
@@ -139,19 +156,8 @@ impl State {
         }
 
         match message {
-            Message::Toggle(dir) => {
-                self.select(&dir);
-                if self.listings.contains_key(&Some(dir.clone())) {
-                    self.collapse(&dir);
-                    Action::none()
-                } else {
-                    self.expand(dir)
-                }
-            }
-            Message::Open(path) => {
-                self.select(&path);
-                Action::instruction(Instruction::Open(path))
-            }
+            Message::Toggle(dir) => self.toggle(dir),
+            Message::Open(path) => self.open(path),
             Message::SetMain(path) => Action::instruction(Instruction::SetMain(path)),
             Message::NewFile(parent) => self.create(parent, Kind::File, UNTITLED),
             Message::NewFolder(parent) => self.create(parent, Kind::Dir, ""),
@@ -193,6 +199,57 @@ impl State {
             },
             Message::DeleteSelected => match self.changeable() {
                 Some(path) => Action::instruction(Instruction::Delete(path)),
+                None => Action::none(),
+            },
+            Message::Previous => self.go(self
+                .position()
+                .map_or(0, |position| position.saturating_sub(1))),
+            Message::Next => self.go(self.position().map_or(0, |position| position + 1)),
+            Message::First => self.go(0),
+            Message::Last => self.go(usize::MAX),
+            Message::Enter => match self.current() {
+                Some(Entry {
+                    kind: Kind::Dir,
+                    path,
+                }) => match self.listings.get(&Some(path.clone())) {
+                    None => self.expand(path),
+                    Some(Some(entries)) if !entries.is_empty() => {
+                        self.go(self.position().map_or(0, |position| position + 1))
+                    }
+                    Some(_) => Action::none(),
+                },
+                Some(Entry {
+                    kind: Kind::File, ..
+                })
+                | None => Action::none(),
+            },
+            Message::Leave => {
+                let Some(Entry { path, .. }) = self.current() else {
+                    return Action::none();
+                };
+                if self.listings.contains_key(&Some(path.clone())) {
+                    self.collapse(&path);
+                    return Action::none();
+                }
+                let parent = path.parent();
+                let position = self
+                    .shown(None)
+                    .iter()
+                    .position(|entry| Some(&entry.path) == parent.as_ref());
+                match position {
+                    Some(position) => self.go(position),
+                    None => Action::none(),
+                }
+            }
+            Message::Activate => match self.current() {
+                Some(Entry {
+                    kind: Kind::Dir,
+                    path,
+                }) => self.toggle(path),
+                Some(Entry {
+                    kind: Kind::File,
+                    path,
+                }) => self.open(path),
                 None => Action::none(),
             },
             Message::Blurred => {
@@ -285,13 +342,18 @@ impl State {
         }
         self.rows(None, 0, document, main, &mut rows);
 
-        let sidebar = container(column![header, scrollable(column(rows)).height(Fill)])
-            .width(WIDTH)
-            .height(Fill)
-            .style(|theme: &Theme| container::Style {
-                background: Some(theme.palette().background.weakest.color.into()),
-                ..container::Style::default()
-            });
+        let sidebar = container(column![
+            header,
+            scrollable(column(rows))
+                .id(widget::Id::new(ROWS))
+                .height(Fill)
+        ])
+        .width(WIDTH)
+        .height(Fill)
+        .style(|theme: &Theme| container::Style {
+            background: Some(theme.palette().background.weakest.color.into()),
+            ..container::Style::default()
+        });
         // A row takes the presses on itself, so what arrives here is on none.
         let sidebar = mouse_area(sidebar).on_right_press(Message::OpenMenu(Target::Folder));
         let sidebar = context(
@@ -308,7 +370,8 @@ impl State {
     }
 
     /// The keys that act on the explorer: Escape gives up the name being typed, and while the
-    /// explorer has the focus, F2 renames the selected entry and Delete deletes it.
+    /// explorer has the focus, the arrow keys, Home, End and Enter walk its entries, F2 renames the
+    /// selected one and Delete deletes it.
     pub fn subscription(&self) -> Subscription<Message> {
         // Neither the input nor the rest of the window captures these keys, so they arrive here.
         if self.editing.is_some() {
@@ -321,14 +384,25 @@ impl State {
             })
         } else if self.focused && self.menu.is_none() {
             keyboard::listen().filter_map(|event| match event {
+                // A key with a modifier is a shortcut of something else.
                 keyboard::Event::KeyPressed {
-                    key: keyboard::Key::Named(key::Named::F2),
+                    key: keyboard::Key::Named(key),
+                    modifiers,
+                    repeat,
                     ..
-                } => Some(Message::RenameSelected),
-                keyboard::Event::KeyPressed {
-                    key: keyboard::Key::Named(key::Named::Delete),
-                    ..
-                } => Some(Message::DeleteSelected),
+                } if modifiers.is_empty() => match key {
+                    key::Named::ArrowUp => Some(Message::Previous),
+                    key::Named::ArrowDown => Some(Message::Next),
+                    key::Named::ArrowRight => Some(Message::Enter),
+                    key::Named::ArrowLeft => Some(Message::Leave),
+                    key::Named::Home => Some(Message::First),
+                    key::Named::End => Some(Message::Last),
+                    // Held down, it would keep expanding and collapsing a directory.
+                    key::Named::Enter if !repeat => Some(Message::Activate),
+                    key::Named::F2 => Some(Message::RenameSelected),
+                    key::Named::Delete => Some(Message::DeleteSelected),
+                    _ => None,
+                },
                 _ => None,
             })
         } else {
@@ -336,18 +410,74 @@ impl State {
         }
     }
 
-    /// Makes the clicked entry `path` the one the keys act on.
+    /// Makes the entry `path` the one the keys act on.
     fn select(&mut self, path: &Path) {
         self.selected = Some(path.clone());
         self.focused = true;
     }
 
+    /// Selects `dir` and expands or collapses it.
+    fn toggle(&mut self, dir: Path) -> Action<Instruction, Message> {
+        self.select(&dir);
+        if self.listings.contains_key(&Some(dir.clone())) {
+            self.collapse(&dir);
+            Action::none()
+        } else {
+            self.expand(dir)
+        }
+    }
+
+    /// Selects the file `path` and opens it.
+    fn open(&mut self, path: Path) -> Action<Instruction, Message> {
+        self.select(&path);
+        Action::instruction(Instruction::Open(path))
+    }
+
+    /// The entries of `dir`, `None` being the folder itself, and of the expanded directories in
+    /// it, in the order of their rows.
+    fn shown(&self, dir: Option<&Path>) -> Vec<&Entry> {
+        let Some(Some(entries)) = self.listings.get(&dir.cloned()) else {
+            return Vec::new();
+        };
+        entries
+            .iter()
+            .flat_map(|entry| std::iter::once(entry).chain(self.shown(Some(&entry.path))))
+            .collect()
+    }
+
+    /// Which of the shown entries is the selected one.
+    fn position(&self) -> Option<usize> {
+        let selected = self.selected.as_ref()?;
+        self.shown(None)
+            .iter()
+            .position(|entry| entry.path == *selected)
+    }
+
+    /// The selected entry when it shows.
+    fn current(&self) -> Option<Entry> {
+        self.shown(None).get(self.position()?).copied().cloned()
+    }
+
+    /// Selects the shown entry at `position`, or the last one when there are fewer, and scrolls to
+    /// it.
+    fn go(&mut self, position: usize) -> Action<Instruction, Message> {
+        let shown = self.shown(None);
+        let position = position.min(shown.len().saturating_sub(1));
+        let Some(path) = shown.get(position).map(|entry| entry.path.clone()) else {
+            return Action::none();
+        };
+        self.select(&path);
+        Action::task(operate(reveal(
+            widget::Id::new(ROWS),
+            position as f32 * ROW_HEIGHT,
+            ROW_HEIGHT,
+        )))
+    }
+
     /// The selected entry when it shows and isn't bulin's own.
     fn changeable(&self) -> Option<Path> {
-        let path = self.selected.as_ref()?;
-        let entries = self.listings.get(&path.parent())?.as_ref()?;
-        (!is_generated(path) && entries.iter().any(|entry| entry.path == *path))
-            .then(|| path.clone())
+        let path = self.current()?.path;
+        (!is_generated(&path)).then_some(path)
     }
 
     /// Shows `dir` as expanded and asks for its listing.
@@ -956,5 +1086,55 @@ mod tests {
         assert!(state.update(Message::DeleteSelected).instruction.is_none());
         let _ = state.update(Message::RenameSelected);
         assert!(state.editing.is_none(), "bulin's own directory stays");
+    }
+
+    #[test]
+    fn the_arrow_keys_walk_the_shown_entries() {
+        let mut state = State::new();
+        state.listed(
+            None,
+            vec![entry(Kind::Dir, "sub"), entry(Kind::File, "z.wesl")],
+        );
+        let selected = |state: &State| state.selected.as_ref().map(ToString::to_string);
+
+        let _ = state.update(Message::Next);
+        assert_eq!(selected(&state).as_deref(), Some("sub"));
+        assert!(matches!(
+            state.update(Message::Enter).instruction,
+            Some(Instruction::Expand(dir)) if dir == path("sub")
+        ));
+        let _ = state.update(Message::Enter);
+        assert_eq!(
+            selected(&state).as_deref(),
+            Some("sub"),
+            "its listing is on its way"
+        );
+        state.listed(Some(path("sub")), vec![entry(Kind::File, "sub/a.wesl")]);
+        let _ = state.update(Message::Enter);
+        assert_eq!(selected(&state).as_deref(), Some("sub/a.wesl"));
+        assert!(matches!(
+            state.update(Message::Activate).instruction,
+            Some(Instruction::Open(file)) if file == path("sub/a.wesl")
+        ));
+
+        let _ = state.update(Message::Next);
+        let _ = state.update(Message::Next);
+        assert_eq!(selected(&state).as_deref(), Some("z.wesl"), "it stops last");
+        let _ = state.update(Message::Leave);
+        assert_eq!(selected(&state).as_deref(), Some("z.wesl"));
+        let _ = state.update(Message::Previous);
+        assert_eq!(selected(&state).as_deref(), Some("sub/a.wesl"));
+
+        let _ = state.update(Message::Leave);
+        assert_eq!(selected(&state).as_deref(), Some("sub"));
+        assert!(state.listings.contains_key(&Some(path("sub"))));
+        let _ = state.update(Message::Leave);
+        assert!(!state.listings.contains_key(&Some(path("sub"))));
+        let _ = state.update(Message::Previous);
+        assert_eq!(selected(&state).as_deref(), Some("sub"), "it stops first");
+        let _ = state.update(Message::Last);
+        assert_eq!(selected(&state).as_deref(), Some("z.wesl"));
+        let _ = state.update(Message::First);
+        assert_eq!(selected(&state).as_deref(), Some("sub"));
     }
 }

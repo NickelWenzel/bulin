@@ -1,6 +1,7 @@
 use iced::keyboard::key;
 use iced::{Event, Subscription, event, window};
 
+use super::transition::Busy;
 use super::*;
 
 impl Application {
@@ -61,12 +62,21 @@ impl Application {
             Mode::Folder(state) => state.subscription().map(Message::Folder),
             Mode::Project(_) => Subscription::none(),
         };
+        // Behind a modal, a question or a dialog, an arrow key or Enter would act on entries the
+        // user isn't looking at.
+        let covered =
+            self.modal.is_some() || matches!(self.busy(), Some(Busy::Prompt | Busy::Dialog));
+        let explorer = match &self.mode {
+            Mode::Folder(state) if !covered => state.keys().map(Message::Folder),
+            Mode::Folder(_) | Mode::Project(_) => Subscription::none(),
+        };
 
         Subscription::batch([
             self.document.subscription().map(Message::Document),
             save,
             self.uniforms.subscription().map(Message::Uniforms),
             folder,
+            explorer,
             unload_warning,
             escape,
             shortcuts,
