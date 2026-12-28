@@ -22,9 +22,6 @@ use crate::control::reveal::reveal;
 use crate::core::folder::{Change, Entry, Kind, Path};
 use crate::theme;
 
-/// How wide the sidebar is.
-const WIDTH: f32 = 260.0;
-
 /// The height of each entry's row.
 const ROW_HEIGHT: f32 = 22.0;
 
@@ -379,7 +376,7 @@ impl State {
                 .spacing(0)
                 .height(Fill)
         ])
-        .width(WIDTH)
+        .width(Fill)
         .height(Fill)
         .style(theme::panel);
         // A row takes the presses on itself, so what arrives here is on none.
