@@ -28,7 +28,12 @@ impl Application {
                     is_dirty: self.documents.is_unsaved(id) || (is_main && self.is_project_dirty()),
                     // One shader is the project's anyway.
                     is_main: match self.mode {
-                        Mode::Project(_) if self.documents.iter().count() > 1 => Some(is_main),
+                        Mode::Project(_)
+                            if self.documents.shaders() > 1
+                                && !document.is_some_and(document::State::is_generated) =>
+                        {
+                            Some(is_main)
+                        }
                         Mode::Project(_) | Mode::Folder(_) => None,
                     },
                 }
