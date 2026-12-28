@@ -12,13 +12,26 @@ pub const CHECK: char = '\u{eab2}';
 pub const CHEVRON_DOWN: char = '\u{eab4}';
 pub const CHEVRON_RIGHT: char = '\u{eab6}';
 pub const CLOSE: char = '\u{ea76}';
+pub const CODE: char = '\u{eae9}';
 pub const COMPASS: char = '\u{ebd5}';
+pub const DISCARD: char = '\u{eae2}';
+#[cfg(target_arch = "wasm32")]
+pub const EDIT: char = '\u{ea73}';
 pub const ERROR: char = '\u{ea87}';
+pub const FILE: char = '\u{ea7b}';
+pub const FOLDER: char = '\u{ea83}';
+pub const FOLDER_OPENED: char = '\u{eaf7}';
+pub const GEAR: char = '\u{eaf8}';
 pub const INFO: char = '\u{ea74}';
 pub const MOVE: char = '\u{eb22}';
+pub const NEW_FILE: char = '\u{ea7f}';
+pub const NEW_FOLDER: char = '\u{ea80}';
 pub const PAUSE: char = '\u{ead1}';
 pub const PLAY: char = '\u{ead3}';
 pub const RESTART: char = '\u{ead2}';
+#[cfg(target_arch = "wasm32")]
+pub const TRASH: char = '\u{ea81}';
+pub const UNBIND: char = '\u{eabd}';
 pub const WARNING: char = '\u{ea6c}';
 
 /// The icon `glyph`, one of this module's constants.

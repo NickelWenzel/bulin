@@ -1,9 +1,10 @@
 //! The questions bulin asks before it would lose unsaved work or overwrite someone else's.
 
 use iced::Element;
-use iced::widget::{button, column, container, row, text};
+use iced::widget::{button, row, text};
 
 use crate::application::Pending;
+use crate::control::dialog::dialog;
 use crate::core::folder::Path;
 use crate::theme;
 
@@ -32,72 +33,76 @@ pub enum Answer {
 }
 
 impl Prompt {
-    /// The question with a button for each answer it takes.
+    /// The question with a button for each answer it takes. The answer that loses work without being
+    /// what the question is about stands apart from the others.
     pub fn view(&self) -> Element<'_, Answer> {
-        let (question, answers): (String, &[(&str, Answer)]) = match self {
+        let (title, question, aside, answers): (_, String, Option<_>, &[_]) = match self {
             Prompt::Unsaved { .. } => (
+                "Unsaved changes",
                 "There are unsaved changes. Save them before going on?".to_owned(),
-                &[
-                    ("Save", Answer::Save),
-                    ("Discard", Answer::Discard),
-                    ("Cancel", Answer::Cancel),
-                ],
+                Some(("Discard", Answer::Discard)),
+                &[("Cancel", Answer::Cancel), ("Save", Answer::Save)],
             ),
             Prompt::ChangedOnDisk {
                 path,
                 deleted: false,
             } => (
+                "File changed on disk",
                 format!("{path} changed on disk, and you have unsaved changes to it."),
-                &[("Reload", Answer::Reload), ("Keep mine", Answer::KeepMine)],
+                Some(("Reload", Answer::Reload)),
+                &[("Keep mine", Answer::KeepMine)],
             ),
             // There is nothing to reload.
             Prompt::ChangedOnDisk {
                 path,
                 deleted: true,
             } => (
+                "File deleted on disk",
                 format!("{path} was deleted on disk. Saving it again recreates it."),
+                None,
                 &[("Keep mine", Answer::KeepMine)],
             ),
             Prompt::Conflict {
                 path,
                 deleted: false,
             } => (
+                "File changed on disk",
                 format!("{path} changed on disk since bulin read it, so it wasn't saved."),
-                &[
-                    ("Overwrite", Answer::Overwrite),
-                    ("Reload", Answer::Reload),
-                    ("Cancel", Answer::Cancel),
-                ],
+                Some(("Reload", Answer::Reload)),
+                &[("Cancel", Answer::Cancel), ("Overwrite", Answer::Overwrite)],
             ),
             Prompt::Conflict {
                 path,
                 deleted: true,
             } => (
+                "File deleted on disk",
                 format!("{path} was deleted on disk, so it wasn't saved."),
-                &[("Overwrite", Answer::Overwrite), ("Cancel", Answer::Cancel)],
+                None,
+                &[("Cancel", Answer::Cancel), ("Overwrite", Answer::Overwrite)],
             ),
             Prompt::Delete { path } => (
-                format!("Delete {path}?"),
-                &[("Delete", Answer::Delete), ("Cancel", Answer::Cancel)],
+                "Delete",
+                format!("Delete {path}? This can't be undone."),
+                None,
+                &[("Cancel", Answer::Cancel), ("Delete", Answer::Delete)],
             ),
         };
 
-        let buttons = row(answers.iter().map(|(label, answer)| {
-            button(text(*label))
+        let choice = |(label, answer): (&'static str, Answer)| {
+            button(label)
+                .padding(theme::BUTTON)
                 .style(match answer {
                     Answer::Save | Answer::KeepMine => theme::primary,
                     Answer::Cancel | Answer::Reload => theme::secondary,
                     Answer::Discard | Answer::Overwrite | Answer::Delete => theme::danger,
                 })
-                .on_press(*answer)
+                .on_press(answer)
                 .into()
-        }))
-        .spacing(10);
-
-        container(column![text(question), buttons].spacing(20))
-            .width(400)
-            .padding(20)
-            .style(theme::dialog)
+        };
+        let aside = row(aside.map(choice));
+        let answers = row(answers.iter().copied().map(choice)).spacing(8);
+        dialog(title, text(question), aside, answers)
+            .width(420)
             .into()
     }
 }

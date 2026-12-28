@@ -16,7 +16,6 @@ pub const SMALL: f32 = 12.0;
 pub const BODY: f32 = 13.0;
 
 /// The size of a dialog's title.
-#[cfg(target_arch = "wasm32")]
 pub const TITLE: f32 = 16.0;
 
 /// The rounding of controls.
@@ -78,6 +77,17 @@ pub fn floating(theme: &Theme) -> container::Style {
     }
 }
 
+/// A key cap, which shows a shortcut.
+pub fn key(theme: &Theme) -> container::Style {
+    let background = theme.palette().background;
+    container::Style {
+        border: border::rounded(RADIUS)
+            .color(background.strongest.color)
+            .width(1),
+        ..container::background(background.weak.color)
+    }
+}
+
 /// The surface of a dialog, floating over everything else.
 pub fn dialog(theme: &Theme) -> container::Style {
     let palette = theme.palette();
@@ -114,7 +124,17 @@ pub fn secondary(theme: &Theme, status: button::Status) -> button::Style {
 
 /// The button of something that can't be undone.
 pub fn danger(theme: &Theme, status: button::Status) -> button::Style {
-    filled(theme.palette().danger.base, theme, status)
+    filled(danger_surface(theme), theme, status)
+}
+
+/// The danger color as a surface: dark enough for light text, where the palette's is made to be read
+/// as text itself.
+fn danger_surface(theme: &Theme) -> Pair {
+    let palette = theme.palette();
+    Pair::new(
+        palette::darken(palette.danger.base.color, 0.28),
+        palette.background.base.text,
+    )
 }
 
 /// A button of the color of `pair`, darker under the cursor.
@@ -203,7 +223,7 @@ mod tests {
             ("strongest", palette.background.strongest),
             ("primary", palette.primary.base),
             ("selected", palette.primary.weak),
-            ("danger", palette.danger.base),
+            ("danger", danger_surface(&theme)),
         ];
         for (name, pair) in pairs {
             let contrast = pair.color.relative_contrast(pair.text);

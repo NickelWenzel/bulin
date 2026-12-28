@@ -8,7 +8,7 @@ use std::io::{Cursor, Read, Write};
 use std::sync::Arc;
 
 use iced::futures::{Stream, StreamExt, stream};
-use iced::widget::{button, column, container, row, scrollable, text, text_input};
+use iced::widget::{button, column, row, rule, scrollable, text, text_input};
 use iced::{Center, Element, Fill, Task};
 use idb::{
     Database, DatabaseEvent, Factory, KeyPath, KeyRange, ObjectStore, ObjectStoreParams, Query,
@@ -25,6 +25,8 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use super::opener::Instruction;
 use super::{Error, Watched};
 use crate::action::Action;
+use crate::control::dialog::dialog;
+use crate::control::icon::{self, icon};
 use crate::core::archive::{self, Budget, MAX_COMPRESSED, MAX_ENTRIES};
 use crate::core::folder::{
     self, Change, Entry, Expect, MAX_TEXT, Path, SETTINGS, Settings, reads_text,
@@ -114,6 +116,7 @@ pub enum Message {
     EditChanged(String),
     Confirm,
     Cancel,
+    Close,
     Renamed(Result<(), Error>),
     Deleted(Result<(), Error>),
     Upload,
@@ -320,6 +323,10 @@ impl Opener {
                 self.edit = None;
                 Action::none()
             }
+            Message::Close => {
+                self.close();
+                Action::none()
+            }
             Message::Renamed(Ok(())) | Message::Deleted(Ok(())) => {
                 self.busy = false;
                 self.edit = None;
@@ -440,10 +447,11 @@ impl Opener {
     /// The modal, while it shows. The entry `current` is open, so it can't be renamed or deleted.
     pub fn view(&self, current: Option<Id>) -> Option<Element<'_, Message>> {
         let kind = self.shown?;
-        let (title, empty, new) = match kind {
-            Kind::Folder => ("Folders", "No folders yet.", "New Folder"),
-            Kind::Project => ("Projects", "No projects yet.", "New Project"),
+        let (title, empty, new, glyph) = match kind {
+            Kind::Folder => ("Folders", "No folders yet.", "New Folder", icon::FOLDER),
+            Kind::Project => ("Projects", "No projects yet.", "New Project", icon::CODE),
         };
+        let action = |label| button(label).padding(theme::BUTTON);
 
         let items = self
             .entries
@@ -456,61 +464,73 @@ impl Opener {
                         row![
                             text_input("Name", name)
                                 .on_input(Message::EditChanged)
-                                .on_submit(Message::Confirm),
-                            button("Rename")
-                                .style(theme::primary)
-                                .on_press_maybe(can_rename.then_some(Message::Confirm)),
-                            button("Cancel")
+                                .on_submit(Message::Confirm)
+                                .padding([3, 6])
+                                .style(theme::input(true)),
+                            action("Cancel")
                                 .style(theme::secondary)
                                 .on_press(Message::Cancel),
+                            action("Rename")
+                                .style(theme::primary)
+                                .on_press_maybe(can_rename.then_some(Message::Confirm)),
                         ]
                     }
                     Some(Edit::Delete(id)) if *id == item.id => row![
-                        text(format!("Delete {}?", item.name)).width(Fill),
-                        button("Delete")
-                            .style(theme::danger)
-                            .on_press_maybe((!self.busy).then_some(Message::Confirm)),
-                        button("Cancel")
+                        text(format!("Delete {}? This can't be undone.", item.name)).width(Fill),
+                        action("Cancel")
                             .style(theme::secondary)
                             .on_press(Message::Cancel),
+                        action("Delete")
+                            .style(theme::danger)
+                            .on_press_maybe((!self.busy).then_some(Message::Confirm)),
                     ],
                     Some(Edit::Rename { .. } | Edit::Delete(_)) | None => {
                         let is_open = current == Some(item.id);
                         let can_change = !self.busy && !is_open;
                         row![
+                            icon(glyph),
                             text(&item.name).width(Fill),
-                            is_open.then(|| text("open").size(theme::SMALL)),
-                            button("Open")
-                                .style(theme::primary)
+                            is_open.then(|| text("open").size(theme::SMALL).style(theme::muted)),
+                            action("Open")
+                                .style(theme::secondary)
                                 .on_press(Message::Open(item.clone())),
-                            button("Rename")
-                                .style(theme::secondary)
-                                .on_press_maybe(can_change.then(|| Message::Rename(item.clone()))),
-                            button("Delete")
-                                .style(theme::secondary)
-                                .on_press_maybe(can_change.then(|| Message::Delete(item.clone()))),
+                            icon::button(
+                                icon::EDIT,
+                                "Rename",
+                                can_change.then(|| Message::Rename(item.clone())),
+                            ),
+                            icon::button(
+                                icon::TRASH,
+                                "Delete",
+                                can_change.then(|| Message::Delete(item.clone())),
+                            ),
                         ]
                     }
                 };
-                entry.spacing(10).align_y(Center).into()
+                entry.spacing(8).align_y(Center).into()
             })
             .collect::<Vec<Element<'_, Message>>>();
         let entries: Element<'_, Message> = if items.is_empty() {
-            text(empty).into()
+            text(empty).style(theme::muted).into()
         } else {
-            scrollable(column(items).spacing(5)).into()
+            scrollable(column(items).spacing(4))
+                .spacing(8)
+                .height(iced::Shrink.max(240))
+                .into()
         };
 
         let can_create = !self.busy && !self.new_name.trim().is_empty();
         let create = row![
             text_input("Name", &self.new_name)
                 .on_input(Message::NameChanged)
-                .on_submit(Message::Create),
-            button(new)
+                .on_submit(Message::Create)
+                .padding([3, 6])
+                .style(theme::input(true)),
+            action(new)
                 .style(theme::primary)
                 .on_press_maybe(can_create.then_some(Message::Create)),
         ]
-        .spacing(10);
+        .spacing(8);
 
         let imported = self.imported.as_ref().map(|(item, notices)| {
             column![
@@ -521,14 +541,14 @@ impl Opener {
                             .iter()
                             .map(|notice| text(notice).size(theme::SMALL).into())
                     )
-                    .spacing(5)
+                    .spacing(4)
                 )
-                .height(iced::Shrink.max(150)),
-                button("Open")
-                    .style(theme::primary)
+                .height(iced::Shrink.max(120)),
+                action("Open")
+                    .style(theme::secondary)
                     .on_press(Message::Open(item.clone())),
             ]
-            .spacing(10)
+            .spacing(8)
         });
 
         // Export takes the open entry as stored, without what the editor holds unsaved.
@@ -540,53 +560,57 @@ impl Opener {
                     .find(|item| item.id == id && item.kind == kind)
             })
             .map(|item| {
-                button("Export as saved")
+                action("Export as saved")
                     .style(theme::secondary)
                     .on_press_maybe(idle.then(|| Message::Export(item.clone())))
             });
         let transfer = match kind {
             Kind::Folder => row![
-                button("Import a zip")
-                    .style(theme::primary)
+                action("Import a zip")
+                    .style(theme::secondary)
                     .on_press_maybe(idle.then_some(Message::ImportZip)),
-                button("Import a directory")
-                    .style(theme::primary)
+                action("Import a directory")
+                    .style(theme::secondary)
                     .on_press_maybe(idle.then_some(Message::ImportDirectory)),
                 export,
             ],
             Kind::Project => row![
-                button("Import a .bulin file")
-                    .style(theme::primary)
+                action("Import a .bulin file")
+                    .style(theme::secondary)
                     .on_press_maybe(idle.then_some(Message::ImportProject)),
-                button("Upload a .bulin file")
+                action("Upload a .bulin file")
                     .style(theme::secondary)
                     .on_press(Message::Upload),
                 export,
             ],
         }
-        .spacing(10);
+        .spacing(8);
 
-        let content = column![
-            self.refused.then(|| text(
-                "The browser may clear stored folders and projects when space runs low. \
-                 Export them to keep a copy."
-            )),
+        let refused = self.refused.then(|| {
+            row![
+                icon(icon::WARNING).style(text::warning),
+                text(
+                    "The browser may clear stored folders and projects when space runs low. \
+                     Export them to keep a copy."
+                )
+                .width(Fill)
+                .size(theme::SMALL),
+            ]
+            .spacing(8)
+        });
+        let body = column![
+            refused,
             imported,
-            text(title).size(theme::TITLE),
             entries,
+            rule::horizontal(1).style(rule::weak),
             create,
-            transfer,
         ]
-        .spacing(15);
+        .spacing(12);
+        let close = action("Close")
+            .style(theme::secondary)
+            .on_press(Message::Close);
 
-        Some(
-            container(content)
-                .width(560)
-                .height(iced::Shrink.max(500))
-                .padding(20)
-                .style(theme::dialog)
-                .into(),
-        )
+        Some(dialog(title, body, transfer, close).width(560).into())
     }
 
     /// Hides the modal.
