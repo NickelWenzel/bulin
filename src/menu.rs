@@ -1,11 +1,31 @@
-use iced::widget::{Button, button, column, container, rule, text};
-use iced::{Element, Length};
+//! The menu bar and its menus.
+
+use iced::widget::{button, column, mouse_area, row, text};
+use iced::{Element, Theme};
 
 use crate::application::Mode;
+use crate::control::popover::popover;
+use crate::control::{icon, item};
+use crate::core;
+use crate::core::settings::Command;
 use crate::theme;
+
+/// How wide an open menu is.
+const WIDTH: f32 = 260.0;
+
+/// The menus of the bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Title {
+    File,
+    Edit,
+    View,
+}
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    /// Open this menu instead of the one that is open.
+    Show(Title),
+    Close,
     OpenFile,
     NewFile,
     SaveFile,
@@ -20,54 +40,153 @@ pub enum Message {
     Redo,
     Find,
     Replace,
+    ToggleInlayHints,
+    ToggleWhitespace,
     Settings,
 }
 
-/// The menu for `mode`: a project's files and the project itself, or a folder's. Find and Replace
-/// are offered only while the find bar is available.
-pub fn view(mode: &Mode, find: bool) -> Element<'static, Message> {
-    let edit = column![
-        menu_item("Undo", Some(Message::Undo)),
-        menu_item("Redo", Some(Message::Redo)),
-        menu_item("Find", find.then_some(Message::Find)),
-        menu_item("Replace", find.then_some(Message::Replace)),
-        rule::horizontal(1),
-        menu_item("Settings", Some(Message::Settings)),
-    ];
-    let items = match mode {
-        Mode::Project(_) => column![
-            menu_item("Open File", Some(Message::OpenFile)),
-            menu_item("New File", Some(Message::NewFile)),
-            menu_item("Save File", Some(Message::SaveFile)),
-            menu_item("Save File as", Some(Message::SaveFileAs)),
-            rule::horizontal(1),
-            menu_item("Open Project", Some(Message::OpenProject)),
-            menu_item("New Project", Some(Message::NewProject)),
-            menu_item("Save Project", Some(Message::SaveProject)),
-            menu_item("Save Project as", Some(Message::SaveProjectAs)),
-            rule::horizontal(1),
-            menu_item("Open Folder", Some(Message::OpenFolder)),
-        ],
-        Mode::Folder(_) => column![
-            menu_item("Save", Some(Message::SaveFile)),
-            rule::horizontal(1),
-            menu_item("Open Folder", Some(Message::OpenFolder)),
-            menu_item("Open Project", Some(Message::OpenProject)),
-            menu_item("Close Folder", Some(Message::CloseFolder)),
-        ],
-    };
-
-    container(column![items, rule::horizontal(1), edit])
-        .width(180.0)
-        .padding(10)
-        .style(theme::dialog)
-        .into()
+/// What a menu offers.
+pub struct Entry {
+    label: &'static str,
+    /// The keys that do the same, or nothing.
+    shortcut: String,
+    /// Whether what it toggles is on.
+    checked: bool,
+    /// What it sends, unless it can't be used now.
+    pub message: Option<Message>,
 }
 
-/// An entry that sends `message`, or is disabled without one.
-fn menu_item(item_text: &str, message: Option<Message>) -> Button<'_, Message> {
-    button(text(item_text))
-        .style(theme::flat)
-        .on_press_maybe(message)
-        .width(Length::Fill)
+/// The menu bar, with the menu `open` below its title.
+pub fn view<'a>(
+    open: Option<Title>,
+    mode: &Mode,
+    settings: &core::Settings,
+) -> Element<'a, Message> {
+    let titles = [
+        (Title::File, "File"),
+        (Title::Edit, "Edit"),
+        (Title::View, "View"),
+    ];
+    row(titles.into_iter().map(|(title, label)| {
+        let is_open = open == Some(title);
+        let anchor = button(text(label))
+            .padding([3, 8])
+            .style(move |theme: &Theme, status| {
+                let status = if is_open {
+                    button::Status::Hovered
+                } else {
+                    status
+                };
+                theme::flat(theme, status)
+            })
+            .on_press(Message::Show(title));
+        // While a menu is open, moving along the bar opens the others.
+        let anchor: Element<'a, Message> = if open.is_some() && !is_open {
+            mouse_area(anchor).on_enter(Message::Show(title)).into()
+        } else {
+            mouse_area(anchor).into()
+        };
+        let menu = is_open.then(|| {
+            let mut rows = Vec::new();
+            for group in entries(title, mode, settings) {
+                if !rows.is_empty() {
+                    rows.push(item::separator());
+                }
+                rows.extend(group.into_iter().map(|entry| {
+                    let mark = entry.checked.then_some(icon::CHECK);
+                    item::item(mark, entry.label, entry.shortcut, entry.message)
+                }));
+            }
+            column(rows).width(WIDTH).padding(4)
+        });
+        popover(anchor, menu, Message::Close).into()
+    }))
+    .into()
+}
+
+/// The groups of entries in the menu `title`: a project's files and the project itself, or a
+/// folder's. Find and Replace can be used only while the find bar is available.
+pub fn entries(title: Title, mode: &Mode, settings: &core::Settings) -> Vec<Vec<Entry>> {
+    let entry = |label, shortcut: &str, message| Entry {
+        label,
+        shortcut: shortcut.to_owned(),
+        checked: false,
+        message: Some(message),
+    };
+    let command = |label, command, message| Entry {
+        label,
+        shortcut: settings
+            .keybindings
+            .chords(command)
+            .first()
+            .map(core::settings::Chord::label)
+            .unwrap_or_default(),
+        checked: false,
+        message: Some(message),
+    };
+
+    match title {
+        Title::File => match mode {
+            Mode::Project(_) => vec![
+                vec![
+                    entry("New File", "", Message::NewFile),
+                    entry("Open File…", "", Message::OpenFile),
+                    entry("Save File", "Ctrl+S", Message::SaveFile),
+                    entry("Save File As…", "", Message::SaveFileAs),
+                ],
+                vec![
+                    entry("New Project", "", Message::NewProject),
+                    entry("Open Project…", "", Message::OpenProject),
+                    entry("Save Project", "", Message::SaveProject),
+                    entry("Save Project As…", "", Message::SaveProjectAs),
+                ],
+                vec![entry("Open Folder…", "", Message::OpenFolder)],
+            ],
+            Mode::Folder(_) => vec![
+                vec![entry("Save", "Ctrl+S", Message::SaveFile)],
+                vec![
+                    entry("Open Folder…", "", Message::OpenFolder),
+                    entry("Open Project…", "", Message::OpenProject),
+                    entry("Close Folder", "", Message::CloseFolder),
+                ],
+            ],
+        },
+        Title::Edit => {
+            let find = |label, shortcut, message| Entry {
+                message: settings.editor.find.then_some(message),
+                ..entry(label, shortcut, Message::Close)
+            };
+            vec![
+                vec![
+                    command("Undo", Command::Undo, Message::Undo),
+                    command("Redo", Command::Redo, Message::Redo),
+                ],
+                vec![
+                    find("Find", "Ctrl+F", Message::Find),
+                    find("Replace", "Ctrl+H", Message::Replace),
+                ],
+            ]
+        }
+        Title::View => vec![
+            vec![
+                Entry {
+                    checked: settings.editor.inlay_hints,
+                    ..command(
+                        "Inlay Hints",
+                        Command::ToggleInlayHints,
+                        Message::ToggleInlayHints,
+                    )
+                },
+                Entry {
+                    checked: settings.editor.render_whitespace,
+                    ..command(
+                        "Whitespace",
+                        Command::ToggleWhitespace,
+                        Message::ToggleWhitespace,
+                    )
+                },
+            ],
+            vec![entry("Settings…", "", Message::Settings)],
+        ],
+    }
 }

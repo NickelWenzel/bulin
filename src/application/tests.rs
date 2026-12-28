@@ -318,11 +318,6 @@ fn keeps_the_content_state(modal: Modal) -> bool {
 }
 
 #[test]
-fn opening_the_menu_keeps_the_content_state() {
-    assert!(keeps_the_content_state(Modal::Menu));
-}
-
-#[test]
 fn opening_the_settings_keeps_the_content_state() {
     assert!(keeps_the_content_state(Modal::Settings(
         settings::State::new()
@@ -1956,9 +1951,9 @@ fn settings_and_find_from_the_menu_dont_return_focus_to_the_editor() {
     assert_eq!(driver.task.units(), 0);
 
     for action in [menu::Message::Find, menu::Message::Replace] {
-        driver.update(Message::ShowMenu);
+        driver.update(Message::Menu(menu::Message::Show(menu::Title::Edit)));
         driver.update(Message::Menu(action.clone()));
-        assert!(driver.app.modal.is_none(), "{action:?}");
+        assert!(driver.app.menu.is_none(), "{action:?}");
         assert_eq!(driver.task.units(), 1, "{action:?} focuses the find bar");
     }
 }
@@ -2050,8 +2045,68 @@ fn the_explorer_takes_the_arrow_keys_only_while_nothing_covers_it() {
     driver.answer(Answer::Cancel);
     assert_eq!(moves(&driver, event::Status::Ignored), 1);
 
-    driver.update(Message::ShowMenu);
+    driver.update(Message::Menu(menu::Message::Show(menu::Title::File)));
+    assert_eq!(moves(&driver, event::Status::Ignored), 0, "a menu is open");
+    driver.update(Message::Menu(menu::Message::Close));
+    assert_eq!(moves(&driver, event::Status::Ignored), 1);
+    driver.update(Message::Menu(menu::Message::Settings));
     assert_eq!(moves(&driver, event::Status::Ignored), 0, "a modal is open");
+}
+
+/// The messages the menus offer now, by name.
+fn offered(driver: &Driver) -> Vec<String> {
+    [menu::Title::File, menu::Title::Edit, menu::Title::View]
+        .into_iter()
+        .flat_map(|title| menu::entries(title, &driver.app.mode, &driver.app.settings))
+        .flatten()
+        .filter_map(|entry| entry.message)
+        .map(|message| format!("{message:?}"))
+        .collect()
+}
+
+#[test]
+fn the_menus_offer_every_action_of_a_project_and_of_a_folder() {
+    let shared = [
+        "Undo",
+        "Redo",
+        "Find",
+        "Replace",
+        "ToggleInlayHints",
+        "ToggleWhitespace",
+        "Settings",
+    ];
+    let mut driver = Driver::new();
+    let project = [
+        "NewFile",
+        "OpenFile",
+        "SaveFile",
+        "SaveFileAs",
+        "NewProject",
+        "OpenProject",
+        "SaveProject",
+        "SaveProjectAs",
+        "OpenFolder",
+    ];
+    assert_eq!(offered(&driver), [&project[..], &shared].concat());
+
+    let dir = folder();
+    driver.enter(&dir);
+    let folder = ["SaveFile", "OpenFolder", "OpenProject", "CloseFolder"];
+    assert_eq!(offered(&driver), [&folder[..], &shared].concat());
+
+    driver.app.settings.editor.find = false;
+    assert!(!offered(&driver).contains(&"Find".to_owned()));
+}
+
+#[test]
+fn a_toggle_in_the_menu_changes_and_saves_the_setting() {
+    let mut driver = Driver::new();
+    let shown = driver.app.settings.editor.render_whitespace;
+
+    driver.update(Message::Menu(menu::Message::ToggleWhitespace));
+
+    assert_eq!(driver.app.settings.editor.render_whitespace, !shown);
+    assert!(driver.app.settings_writer.is_saving());
 }
 
 #[test]

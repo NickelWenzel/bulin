@@ -40,6 +40,8 @@ pub struct Application {
     sessions: u64,
     /// Whether the settings of a folder to open are being read.
     opening_folder: bool,
+    /// The menu of the menu bar that is open.
+    menu: Option<menu::Title>,
     modal: Option<Modal>,
     settings: core::Settings,
     settings_writer: settings::Writer,
@@ -49,7 +51,6 @@ pub struct Application {
 
 /// What the layer over the content shows.
 enum Modal {
-    Menu,
     Settings(settings::State),
 }
 
@@ -70,7 +71,6 @@ pub enum Message {
     Folder(folder::Message),
     Opener(folder::opener::Message),
     Prompt(Answer),
-    ShowMenu,
     CloseModal,
     Escape,
     Menu(menu::Message),
@@ -141,6 +141,7 @@ impl Application {
             draining: None,
             sessions: 0,
             opening_folder: false,
+            menu: None,
             modal: None,
             settings,
             settings_writer: settings::Writer::default(),

@@ -180,6 +180,23 @@ impl Chord {
     }
 }
 
+impl Chord {
+    /// The chord as menus write it, such as `Ctrl+Alt+W`.
+    pub fn label(&self) -> String {
+        self.to_string()
+            .split('+')
+            .map(|part| {
+                let mut characters = part.chars();
+                characters
+                    .next()
+                    .map(|first| first.to_uppercase().chain(characters).collect::<String>())
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join("+")
+    }
+}
+
 impl fmt::Display for Chord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (held, name) in [
@@ -271,6 +288,12 @@ mod tests {
 
     fn chord(text: &str) -> Chord {
         text.parse().unwrap()
+    }
+
+    #[test]
+    fn labels_capitalize_each_key() {
+        assert_eq!(chord("ctrl+alt+w").label(), "Ctrl+Alt+W");
+        assert_eq!(chord("shift+f12").label(), "Shift+F12");
     }
 
     #[test]

@@ -1,3 +1,5 @@
+use iced::advanced::widget::operate;
+use iced::advanced::widget::operation::focusable;
 use iced::time::Instant;
 use iced::widget::operation;
 
@@ -151,13 +153,7 @@ impl Application {
                 Task::batch([task, self.ask(then)])
             }
             Message::Prompt(answer) => self.answer(answer),
-            Message::ShowMenu => {
-                self.modal = Some(Modal::Menu);
-                // The editor would otherwise keep taking keys behind the modal.
-                iced::advanced::widget::operate(
-                    iced::advanced::widget::operation::focusable::unfocus(),
-                )
-            }
+
             Message::CloseModal => match self.modal.take() {
                 Some(_) => operation::focus(EDITOR),
                 None => Task::none(),
@@ -174,8 +170,29 @@ impl Application {
                 },
             },
             Message::Menu(message) => {
-                self.modal = None;
+                self.menu = None;
                 let task = match message {
+                    menu::Message::Show(title) => {
+                        self.menu = Some(title);
+                        // The editor would otherwise keep taking keys behind the menu.
+                        return operate(focusable::unfocus());
+                    }
+                    // A press that closes the menu may have focused something else.
+                    menu::Message::Close => {
+                        return operate(focusable::count()).then(|count| match count.focused {
+                            Some(_) => Task::none(),
+                            None => operation::focus(EDITOR),
+                        });
+                    }
+                    menu::Message::ToggleInlayHints => {
+                        self.settings.editor.inlay_hints = !self.settings.editor.inlay_hints;
+                        self.settings_changed(now)
+                    }
+                    menu::Message::ToggleWhitespace => {
+                        self.settings.editor.render_whitespace =
+                            !self.settings.editor.render_whitespace;
+                        self.settings_changed(now)
+                    }
                     menu::Message::Settings => {
                         self.modal = Some(Modal::Settings(settings::State::new()));
                         return Task::none();
@@ -280,15 +297,9 @@ impl Application {
                 let task = action.task.map(Message::Settings);
 
                 match action.instruction {
-                    Some(settings::Instruction::Changed) => Task::batch([
-                        task,
-                        self.document
-                            .apply(&self.settings, now)
-                            .map(Message::Document),
-                        self.settings_writer
-                            .save(&self.settings)
-                            .map(Message::SettingsSaved),
-                    ]),
+                    Some(settings::Instruction::Changed) => {
+                        Task::batch([task, self.settings_changed(now)])
+                    }
                     Some(settings::Instruction::Previewed) => Task::batch([
                         task,
                         self.document
@@ -366,15 +377,7 @@ impl Application {
                     }
                     _ => return Task::none(),
                 }
-
-                Task::batch([
-                    self.document
-                        .apply(&self.settings, now)
-                        .map(Message::Document),
-                    self.settings_writer
-                        .save(&self.settings)
-                        .map(Message::SettingsSaved),
-                ])
+                self.settings_changed(now)
             }
             Message::SettingsSaved(result) => {
                 let task = self.settings_writer.saved(&result, &self.settings);
@@ -570,6 +573,18 @@ impl Application {
         let (events, handle) = Task::run(events, Message::Analyzer.with(generation)).abortable();
         self.analyzer_events = handle.abort_on_drop();
         events
+    }
+
+    /// Makes the editor follow the settings and saves them.
+    fn settings_changed(&mut self, now: Instant) -> Task<Message> {
+        Task::batch([
+            self.document
+                .apply(&self.settings, now)
+                .map(Message::Document),
+            self.settings_writer
+                .save(&self.settings)
+                .map(Message::SettingsSaved),
+        ])
     }
 
     /// Shows the current program and gives the analyzer its uniforms package.
