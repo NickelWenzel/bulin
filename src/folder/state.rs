@@ -55,6 +55,10 @@ pub struct State {
     explorer: explorer::State,
     /// The file being read to be opened, until a later open supersedes it.
     opening: Option<Path>,
+    /// Whether the file being read opens to stay.
+    is_kept: bool,
+    /// The file the user clicked last in the explorer and when, which tells a double click.
+    clicked: Option<(Path, Instant)>,
     /// Whether the user is answering a question, during which changes on disk leave the documents
     /// alone until [`State::release`] checks them again.
     held: bool,
@@ -143,6 +147,8 @@ impl State {
             read: None,
             explorer: explorer::State::new(),
             opening: None,
+            is_kept: false,
+            clicked: None,
             held: false,
         };
         let generate = state.generate();
@@ -346,6 +352,17 @@ impl State {
                 let reaction = match action.instruction {
                     Some(explorer::Instruction::Expand(dir)) => Action::task(self.list(Some(dir))),
                     Some(explorer::Instruction::Open(path)) => {
+                        let is_double = self.clicked.replace((path.clone(), now)).is_some_and(
+                            |(clicked, before)| {
+                                clicked == path
+                                    && now.saturating_duration_since(before) < DOUBLE_CLICK
+                            },
+                        );
+                        self.is_kept = is_double;
+                        Action::task(self.open(path, documents, analyzer, settings))
+                    }
+                    Some(explorer::Instruction::Keep(path)) => {
+                        self.is_kept = true;
                         Action::task(self.open(path, documents, analyzer, settings))
                     }
                     Some(explorer::Instruction::SetMain(path)) => {
@@ -523,12 +540,7 @@ impl State {
                 }
                 match result {
                     Ok(text) => {
-                        let _ = documents.open(
-                            document::Location::Folder(path),
-                            &text,
-                            analyzer,
-                            settings,
-                        );
+                        self.show(path, &text, documents, analyzer, settings);
                         Action::none()
                     }
                     Err(error) => {
@@ -609,6 +621,9 @@ impl State {
         self.opening = None;
         if let Some((id, _)) = documents.at(&path) {
             documents.reveal(id);
+            if self.is_kept {
+                documents.keep(id);
+            }
             return Task::none();
         }
         // A queued write holds newer text than storage does.
@@ -618,7 +633,7 @@ impl State {
             .or_else(|| self.mirror.files().get(&path).map(String::as_str))
             .map(str::to_owned);
         if let Some(text) = text {
-            let _ = documents.open(document::Location::Folder(path), &text, analyzer, settings);
+            self.show(path, &text, documents, analyzer, settings);
             return Task::none();
         }
 
@@ -631,6 +646,23 @@ impl State {
                 result,
             }
         })
+    }
+
+    /// Opens the folder file `path`, holding `text` as storage does, to stay or until the next one.
+    fn show(
+        &self,
+        path: Path,
+        text: &str,
+        documents: &mut documents::State,
+        analyzer: &mut Analyzer,
+        settings: &core::Settings,
+    ) {
+        let location = document::Location::Folder(path);
+        let _ = if self.is_kept {
+            documents.open(location, text, analyzer, settings)
+        } else {
+            documents.open_temporarily(location, text, analyzer, settings)
+        };
     }
 
     /// Keeps changes on disk from touching the documents while the user answers a question.
@@ -1071,6 +1103,9 @@ fn moved(path: &Path, from: &Path, to: &Path) -> Option<Path> {
             .expect("invariant: a path's segments stay valid under another directory"),
     )
 }
+
+/// How long after a click another one on the same file makes a double click.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 /// How long the settings stay unwritten after the last edit.
 const SETTLE: Duration = Duration::from_secs(1);
@@ -1611,6 +1646,84 @@ mod tests {
         assert_eq!(open.document().content(), "notes");
         let (_, main) = open.documents.at(&path("main.wesl")).unwrap();
         assert_eq!(main.content(), "xa");
+    }
+
+    /// The open files, the active one last, with `~` behind the temporary one.
+    fn shown(open: &Open) -> Vec<String> {
+        let documents = &open.documents;
+        documents
+            .tabs()
+            .iter()
+            .map(|id| {
+                let mark = if documents.is_temporary(*id) { "~" } else { "" };
+                format!("{}{mark}", documents.get(*id).unwrap().name())
+            })
+            .collect()
+    }
+
+    fn three() -> Open {
+        Open::new(&[("main.wesl", "a"), ("b.wesl", "b"), ("c.wesl", "c")])
+    }
+
+    #[test]
+    fn a_click_shows_a_file_until_the_next_one() {
+        let mut open = three();
+        assert_eq!(shown(&open), ["main.wesl"], "the main file stays");
+
+        let _ = open.explore(explorer::Message::Open(path("b.wesl")));
+        assert_eq!(shown(&open), ["main.wesl", "b.wesl~"]);
+        let _ = open.explore(explorer::Message::Open(path("c.wesl")));
+        assert_eq!(shown(&open), ["main.wesl", "c.wesl~"]);
+
+        let _ = open.explore(explorer::Message::Open(path("main.wesl")));
+        assert_eq!(shown(&open), ["c.wesl~", "main.wesl"], "nothing opened");
+    }
+
+    #[test]
+    fn a_shown_file_stays_once_it_is_changed_or_saved() {
+        let mut open = three();
+        let _ = open.explore(explorer::Message::Open(path("b.wesl")));
+        open.type_text("x");
+        assert_eq!(shown(&open), ["main.wesl", "b.wesl"]);
+
+        let _ = open.explore(explorer::Message::Open(path("c.wesl")));
+        let _ = save_active(&mut open);
+        assert_eq!(shown(&open), ["main.wesl", "b.wesl", "c.wesl"]);
+    }
+
+    #[test]
+    fn a_double_click_opens_a_file_to_stay() {
+        let mut open = three();
+        let now = Instant::now();
+        let mut click = |file: &str, after: u64| {
+            let click = Message::Explorer(explorer::Message::Open(path(file)));
+            let _ = open.update_at(click, now + Duration::from_millis(after));
+            shown(&open)
+        };
+
+        assert_eq!(click("b.wesl", 0), ["main.wesl", "b.wesl~"]);
+        assert_eq!(click("c.wesl", 100), ["main.wesl", "c.wesl~"]);
+        assert_eq!(click("c.wesl", 5000), ["main.wesl", "c.wesl~"]);
+        assert_eq!(click("c.wesl", 5200), ["main.wesl", "c.wesl"]);
+    }
+
+    #[test]
+    fn enter_opens_the_selected_file_to_stay() {
+        let mut open = Open::new(&[("main.wesl", "a")]);
+        open.open_read("notes.md", Ok("notes".to_owned()));
+        assert_eq!(shown(&open), ["main.wesl", "notes.md~"]);
+
+        let entry = Entry {
+            kind: Kind::File,
+            path: path("notes.md"),
+        };
+        let _ = open.update(Message::Listed {
+            session: 1,
+            dir: None,
+            result: Ok(vec![entry]),
+        });
+        let _ = open.explore(explorer::Message::Activate);
+        assert_eq!(shown(&open), ["main.wesl", "notes.md"]);
     }
 
     #[test]

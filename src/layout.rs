@@ -3,7 +3,7 @@
 use iced::advanced::widget::operation::Animation;
 use iced::widget::pane_grid::{self, Configuration, Content, PaneGrid, Region, Target, TitleBar};
 use iced::widget::{self, column, container, mouse_area, row, rule, scrollable, space, text};
-use iced::{Center, Element, Fill, Shrink, Task, Theme};
+use iced::{Center, Element, Fill, Font, Shrink, Task, Theme, font};
 
 use crate::action::Action;
 use crate::control::context::context;
@@ -75,6 +75,9 @@ pub struct Label<'a> {
     /// What sets it apart from a tab of the same name.
     pub place: Option<&'a str>,
     pub is_dirty: bool,
+    /// Whether it closes when the next file shows.
+    pub is_temporary: bool,
+
     /// Whether it is the project's shader, or `None` when that says nothing about it.
     pub is_main: Option<bool>,
 }
@@ -89,6 +92,8 @@ pub enum Message {
     SidebarResized(f32),
     Selected(Tab),
     Closed(Tab),
+    /// The user double-clicked this tab.
+    Kept(Tab),
     /// The user started to drag this tab.
     Grabbed(Tab),
     /// The user dropped the dragged tab, or gave up.
@@ -108,6 +113,8 @@ pub enum Instruction {
     Used(documents::Id),
     /// The user picked this document's tab.
     Selected(documents::Id),
+    /// The user picked this document's tab and wants it to stay.
+    Keep(documents::Id),
     /// The user wants to close this document, which may have unsaved changes.
     Close(documents::Id),
     /// The user wants this document to be the project's shader.
@@ -222,6 +229,10 @@ impl State {
                     }
                 }
             }
+            Message::Kept(tab) => match tab {
+                Tab::Document(id) => Action::instruction(Instruction::Keep(id)),
+                Tab::Preview | Tab::Uniforms => Action::none(),
+            },
             Message::Grabbed(tab) => {
                 self.dragged = Some(tab);
                 Action::none()
@@ -373,7 +384,7 @@ impl State {
         self.retain(|_| true);
         let action = Action::task(self.show(tab));
         match tab {
-            Tab::Document(id) => action.with_instruction(Instruction::Selected(id)),
+            Tab::Document(id) => action.with_instruction(Instruction::Keep(id)),
             Tab::Preview | Tab::Uniforms => action,
         }
     }
@@ -527,6 +538,14 @@ fn view_tab(
         icon(label.glyph).size(14),
         text(label.name)
             .size(theme::SMALL)
+            .font(Font {
+                style: if label.is_temporary {
+                    font::Style::Italic
+                } else {
+                    font::Style::Normal
+                },
+                ..Font::DEFAULT
+            })
             .wrapping(text::Wrapping::None),
         label.place.map(beside),
         (label.is_main == Some(true)).then(|| beside("main")),
@@ -567,6 +586,7 @@ fn view_tab(
         });
     let face = mouse_area(face)
         .on_press(Message::Selected(tab))
+        .on_double_click(Message::Kept(tab))
         .on_middle_press(Message::Closed(tab))
         .on_right_press(Message::Menu(Some((pane, tab))));
     let face: Element<'_, Message> = match label.hint {
@@ -764,7 +784,7 @@ mod tests {
 
         let action = drag(&mut state, tab, Message::Dropped(Some(place)));
 
-        assert!(matches!(action.instruction, Some(Instruction::Selected(used)) if used == id(1)));
+        assert!(matches!(action.instruction, Some(Instruction::Keep(used)) if used == id(1)));
         assert_eq!(state.find(tab), Some((preview, 1)));
         assert!(state.is_shown(tab));
         assert!(

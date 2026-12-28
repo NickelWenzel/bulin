@@ -24,6 +24,7 @@ impl Application {
                     place: document
                         .and_then(document::State::directory)
                         .filter(|_| is_ambiguous),
+                    is_temporary: self.documents.is_temporary(id),
                     is_dirty: self.documents.is_unsaved(id) || (is_main && self.is_project_dirty()),
                     // One shader is the project's anyway.
                     is_main: match self.mode {
@@ -38,6 +39,7 @@ impl Application {
                 hint: None,
                 place: None,
                 is_dirty: false,
+                is_temporary: false,
                 is_main: None,
             },
             layout::Tab::Uniforms => layout::Label {
@@ -46,6 +48,7 @@ impl Application {
                 hint: None,
                 place: None,
                 is_dirty: false,
+                is_temporary: false,
                 is_main: None,
             },
         };

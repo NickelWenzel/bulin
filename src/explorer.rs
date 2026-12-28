@@ -122,8 +122,10 @@ pub enum Message {
 }
 
 pub enum Instruction {
-    /// Open the file as the document.
+    /// Show the file, which the user clicked.
     Open(Path),
+    /// Open the file to stay.
+    Keep(Path),
     /// Make the file the main file.
     SetMain(Path),
     /// List the directory, which now shows as expanded.
@@ -250,7 +252,7 @@ impl State {
                 Some(Entry {
                     kind: Kind::File,
                     path,
-                }) => self.open(path),
+                }) => Action::instruction(Instruction::Keep(path)),
                 None => Action::none(),
             },
             Message::Blurred => {
@@ -1094,7 +1096,7 @@ mod tests {
         assert_eq!(selected(&state).as_deref(), Some("sub/a.wesl"));
         assert!(matches!(
             state.update(Message::Activate).instruction,
-            Some(Instruction::Open(file)) if file == path("sub/a.wesl")
+            Some(Instruction::Keep(file)) if file == path("sub/a.wesl")
         ));
 
         let _ = state.update(Message::Next);

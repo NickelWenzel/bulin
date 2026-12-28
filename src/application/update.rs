@@ -79,7 +79,13 @@ impl Application {
                 let action = self.layout.update(message);
                 match action.instruction {
                     Some(layout::Instruction::Used(id)) => self.documents.used(id),
-                    Some(layout::Instruction::Selected(id)) => {
+                    Some(
+                        instruction @ (layout::Instruction::Selected(id)
+                        | layout::Instruction::Keep(id)),
+                    ) => {
+                        if matches!(instruction, layout::Instruction::Keep(_)) {
+                            self.documents.keep(id);
+                        }
                         self.documents.used(id);
                         return Task::batch([
                             action.task.map(Message::Layout),
