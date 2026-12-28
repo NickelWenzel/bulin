@@ -1815,7 +1815,7 @@ fn a_project_shows_what_bulin_generates_read_only() {
     driver.update(Message::Menu(menu::Message::SaveFileAs));
     assert_eq!(driver.content(), core::program::BULIN_PACKAGE_SOURCE);
     assert!(!driver.app.documents.is_busy(), "no dialog opened");
-    assert!(!driver.app.is_dirty());
+    assert!(driver.app.documents.unsaved().is_empty());
     let (generated, _) = driver.app.documents.active().unwrap();
     set_main(&mut driver, generated);
     assert!(driver.app.documents.is_main(main));
