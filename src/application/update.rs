@@ -264,6 +264,14 @@ impl Application {
                         let action = self.layout.turn(-1);
                         self.arranged(action)
                     }
+                    menu::Message::MoveTabRight => {
+                        let action = self.layout.send(layout::Side::Right);
+                        self.arranged(action)
+                    }
+                    menu::Message::MoveTabLeft => {
+                        let action = self.layout.send(layout::Side::Left);
+                        self.arranged(action)
+                    }
                     menu::Message::ShowPreview => {
                         self.layout.show(layout::Tab::Preview).map(Message::Layout)
                     }
@@ -489,13 +497,28 @@ impl Application {
                         let action = self.layout.turn(-1);
                         return self.arranged(action);
                     }
+                    Some(core::settings::Command::MoveTabRight) => {
+                        let action = self.layout.send(layout::Side::Right);
+                        return self.arranged(action);
+                    }
+                    Some(core::settings::Command::MoveTabLeft) => {
+                        let action = self.layout.send(layout::Side::Left);
+                        return self.arranged(action);
+                    }
                     Some(core::settings::Command::ShowPreview) => {
                         return self.layout.show(layout::Tab::Preview).map(Message::Layout);
                     }
                     Some(core::settings::Command::ShowUniforms) => {
                         return self.layout.show(layout::Tab::Uniforms).map(Message::Layout);
                     }
-                    Some(_) | None => return Task::none(),
+                    Some(command) => {
+                        let Some(number) = command.pane() else {
+                            return Task::none();
+                        };
+                        let action = self.layout.focus(number);
+                        return self.arranged(action);
+                    }
+                    None => return Task::none(),
                 }
                 self.settings_changed(now)
             }

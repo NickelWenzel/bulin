@@ -133,6 +133,17 @@ pub fn overrides(keybindings: &settings::Keybindings) -> Vec<(keymap::Chord, Opt
             | settings::Command::CloseTab
             | settings::Command::NextTab
             | settings::Command::PreviousTab
+            | settings::Command::MoveTabRight
+            | settings::Command::MoveTabLeft
+            | settings::Command::FocusPane1
+            | settings::Command::FocusPane2
+            | settings::Command::FocusPane3
+            | settings::Command::FocusPane4
+            | settings::Command::FocusPane5
+            | settings::Command::FocusPane6
+            | settings::Command::FocusPane7
+            | settings::Command::FocusPane8
+            | settings::Command::FocusPane9
             | settings::Command::ShowPreview
             | settings::Command::ShowUniforms => {
                 unbound.extend(chords);

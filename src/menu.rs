@@ -49,6 +49,9 @@ pub enum Message {
     CloseTab,
     NextTab,
     PreviousTab,
+    MoveTabRight,
+    MoveTabLeft,
+
     Settings,
 }
 
@@ -193,6 +196,16 @@ pub fn entries(title: Title, mode: &Mode, settings: &core::Settings) -> Vec<Vec<
             vec![
                 command("Next Tab", Command::NextTab, Message::NextTab),
                 command("Previous Tab", Command::PreviousTab, Message::PreviousTab),
+                command(
+                    "Move Tab to Next Pane",
+                    Command::MoveTabRight,
+                    Message::MoveTabRight,
+                ),
+                command(
+                    "Move Tab to Previous Pane",
+                    Command::MoveTabLeft,
+                    Message::MoveTabLeft,
+                ),
             ],
             vec![
                 Entry {
