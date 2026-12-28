@@ -28,6 +28,7 @@ pub enum Command {
     GoBack,
     GoForward,
     FocusMenuBar,
+    FocusExplorer,
     FocusPane1,
     FocusPane2,
     FocusPane3,
@@ -99,7 +100,7 @@ pub const SHADOWED: [&str; 36] = [
 ];
 
 impl Command {
-    pub const ALL: [Command; 46] = [
+    pub const ALL: [Command; 47] = [
         Command::NewFile,
         Command::OpenFile,
         Command::SaveFileAs,
@@ -120,6 +121,7 @@ impl Command {
         Command::GoBack,
         Command::GoForward,
         Command::FocusMenuBar,
+        Command::FocusExplorer,
         Command::FocusPane1,
         Command::FocusPane2,
         Command::FocusPane3,
@@ -166,6 +168,7 @@ impl Command {
             Self::PreviewTab => "Preview Tab While Held",
             Self::OpenSettings => "Open Settings",
             Self::FocusMenuBar => "Focus Menu Bar",
+            Self::FocusExplorer => "Focus Explorer",
             Self::ToggleInlayHints => "Toggle Inlay Hints",
             Self::ToggleWhitespace => "Toggle Whitespace",
             Self::CloseTab => "Close Tab",
@@ -226,6 +229,7 @@ impl Command {
             Self::PreviewTab => &["f9"],
             Self::OpenSettings => &["ctrl+,"],
             Self::FocusMenuBar => &["f10"],
+            Self::FocusExplorer => &["ctrl+e", "ctrl+0"],
             Self::ToggleInlayHints => &["ctrl+alt+i"],
             Self::ToggleWhitespace => &["ctrl+alt+w"],
             Self::CloseTab if cfg!(target_arch = "wasm32") => &["alt+w"],
@@ -287,6 +291,7 @@ impl Command {
                 | Self::PreviewTab
                 | Self::OpenSettings
                 | Self::FocusMenuBar
+                | Self::FocusExplorer
                 | Self::ToggleInlayHints
                 | Self::ToggleWhitespace
                 | Self::CloseTab

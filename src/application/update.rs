@@ -58,12 +58,12 @@ impl Application {
             }
             Some(layout::Instruction::Selected(id)) => {
                 self.documents.used(id);
-                Task::batch([task, self.documents.focus()])
+                Task::batch([task, self.focus_document()])
             }
             Some(layout::Instruction::Keep(id)) => {
                 self.documents.keep(id);
                 self.documents.used(id);
-                Task::batch([task, self.documents.focus()])
+                Task::batch([task, self.focus_document()])
             }
             Some(layout::Instruction::Close(id)) => {
                 Task::batch([task, self.ask(Pending::CloseTab(id))])
@@ -250,7 +250,7 @@ impl Application {
                 Task::none()
             }
             Message::CloseModal => match self.modal.take() {
-                Some(_) => self.documents.focus(),
+                Some(_) => self.focus_document(),
                 None => Task::none(),
             },
             Message::Escape => match self.busy() {
@@ -260,7 +260,7 @@ impl Application {
                     Task::none()
                 }
                 Some(Busy::Dialog | Busy::Draining) | None => match self.modal.take() {
-                    Some(_) => self.documents.focus(),
+                    Some(_) => self.focus_document(),
                     None => Task::none(),
                 },
             },
@@ -305,6 +305,11 @@ impl Application {
                     | menu::Message::AltUsed => return Task::none(),
                     // A press that closes the menu may have focused something else.
                     menu::Message::Close => {
+                        if let Mode::Folder(state) = &self.mode
+                            && state.is_explorer_focused()
+                        {
+                            return Task::none();
+                        }
                         let mut focus = Some(self.documents.focus());
                         return operate(focusable::count()).then(move |count| {
                             match count.focused {
@@ -327,10 +332,12 @@ impl Application {
                         self.arranged(action)
                     }
                     menu::Message::NextTab => {
+                        self.blur_explorer();
                         let action = self.layout.turn(1);
                         self.arranged(action)
                     }
                     menu::Message::PreviousTab => {
+                        self.blur_explorer();
                         let action = self.layout.turn(-1);
                         self.arranged(action)
                     }
@@ -382,7 +389,7 @@ impl Application {
                                 action.task.map(Message::Folder)
                             }
                         };
-                        Task::batch([self.documents.focus(), task])
+                        Task::batch([self.focus_document(), task])
                     }
                     menu::Message::Settings => {
                         self.modal = Some(Modal::Settings(settings::State::new()));
@@ -507,7 +514,7 @@ impl Application {
                         }
                     }
                 };
-                Task::batch([self.documents.focus(), task])
+                Task::batch([self.focus_document(), task])
             }
             Message::Settings(message) => {
                 let Some(Modal::Settings(state)) = &mut self.modal else {
@@ -528,7 +535,7 @@ impl Application {
                     ]),
                     Some(settings::Instruction::Close) => {
                         self.modal = None;
-                        Task::batch([task, self.documents.focus()])
+                        Task::batch([task, self.focus_document()])
                     }
                     None => task,
                 }
@@ -607,7 +614,7 @@ impl Application {
                         if !is_given_up {
                             self.notice = Some(format!("{} is not a shortcut.", chord.label()));
                         }
-                        return self.documents.focus();
+                        return self.focus_document();
                     }
                     if self.settings.keybindings.leads(&chord) {
                         self.chord = Some(chord);
@@ -634,10 +641,12 @@ impl Application {
                         return self.arranged(action);
                     }
                     Some(core::settings::Command::NextTab) => {
+                        self.blur_explorer();
                         let action = self.layout.turn(1);
                         return self.arranged(action);
                     }
                     Some(core::settings::Command::PreviousTab) => {
+                        self.blur_explorer();
                         let action = self.layout.turn(-1);
                         return self.arranged(action);
                     }
@@ -660,9 +669,18 @@ impl Application {
                     Some(core::settings::Command::PreviewTab) => {
                         self.is_previewing_tab = true;
                         return if is_second {
-                            self.documents.focus()
+                            self.focus_document()
                         } else {
                             Task::none()
+                        };
+                    }
+                    Some(core::settings::Command::FocusExplorer) => {
+                        return match &mut self.mode {
+                            Mode::Folder(state) => {
+                                state.focus_explorer(&self.documents).map(Message::Folder)
+                            }
+                            Mode::Project(_) if is_second => self.focus_document(),
+                            Mode::Project(_) => Task::none(),
                         };
                     }
                     Some(core::settings::Command::FocusMenuBar) => {
@@ -671,7 +689,10 @@ impl Application {
                     }
                     Some(command) => {
                         if let Some(number) = command.pane() {
-                            let action = self.layout.focus(number);
+                            let Some(action) = self.layout.focus(number) else {
+                                return Task::none();
+                            };
+                            self.blur_explorer();
                             return self.arranged(action);
                         }
                         // The others are entries of the menus or the editor's own.
@@ -679,7 +700,7 @@ impl Application {
                             Some(_) if command.is_editor() => Task::none(),
                             Some(menu::Message::Show(title)) => self.open_menu(title),
                             Some(message) => self.handle(Message::Menu(message), now),
-                            None if is_second => self.documents.focus(),
+                            None if is_second => self.focus_document(),
                             None => Task::none(),
                         };
                     }
@@ -687,7 +708,7 @@ impl Application {
                 }
                 let task = self.settings_changed(now);
                 if is_second {
-                    Task::batch([self.documents.focus(), task])
+                    Task::batch([self.focus_document(), task])
                 } else {
                     task
                 }
@@ -711,6 +732,19 @@ impl Application {
                 }
                 task.map(Message::SettingsSaved)
             }
+        }
+    }
+
+    /// Gives the editor of the document the user works on the keys.
+    fn focus_document(&mut self) -> Task<Message> {
+        self.blur_explorer();
+        self.documents.focus()
+    }
+
+    /// Has the explorer leave the keys to something else.
+    fn blur_explorer(&mut self) {
+        if let Mode::Folder(state) = &mut self.mode {
+            state.blur_explorer();
         }
     }
 
@@ -793,7 +827,7 @@ impl Application {
         match (definition, &mut self.mode) {
             (analyzer::Definition::Open(open), _) => {
                 self.documents.jump(open, &mut self.analyzer);
-                self.documents.focus()
+                self.focus_document()
             }
             (analyzer::Definition::File(path, span), Mode::Folder(state)) => state
                 .show_span(
@@ -821,7 +855,7 @@ impl Application {
                     &mut self.analyzer,
                     &self.settings,
                 );
-                self.documents.focus()
+                self.focus_document()
             }
         }
     }
@@ -830,7 +864,7 @@ impl Application {
     fn go(&mut self, by: isize) -> Task<Message> {
         match self.documents.go(by, &mut self.analyzer) {
             Some((path, span)) => self.show(analyzer::Definition::File(path, span)),
-            None => self.documents.focus(),
+            None => self.focus_document(),
         }
     }
 

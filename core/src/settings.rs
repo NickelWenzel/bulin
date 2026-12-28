@@ -254,7 +254,7 @@ mod tests {
             keybindings.chords(Command::Redo),
             [chord("ctrl+y"), chord("ctrl+shift+z")]
         );
-        assert_eq!(keybindings.command(&chord("ctrl+e")), None);
+        assert_eq!(keybindings.command(&chord("ctrl+j")), None);
     }
 
     #[test]

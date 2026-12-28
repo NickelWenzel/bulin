@@ -155,6 +155,7 @@ pub fn overrides(keybindings: &settings::Keybindings) -> Vec<(keymap::Chord, Opt
             | settings::Command::PreviewTab
             | settings::Command::OpenSettings
             | settings::Command::FocusMenuBar
+            | settings::Command::FocusExplorer
             | settings::Command::ToggleInlayHints
             | settings::Command::ToggleWhitespace
             | settings::Command::CloseTab

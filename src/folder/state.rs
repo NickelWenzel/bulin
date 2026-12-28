@@ -580,6 +580,22 @@ impl State {
         self.explorer.subscription().map(Message::Explorer)
     }
 
+    /// Gives the explorer the keys, on the file the user works on when it shows.
+    pub fn focus_explorer(&mut self, documents: &documents::State) -> Task<Message> {
+        let open = documents.active().and_then(|(_, document)| document.path());
+        self.explorer.focus(open).map(Message::Explorer)
+    }
+
+    /// Whether the keys go to the explorer.
+    pub fn is_explorer_focused(&self) -> bool {
+        self.explorer.is_focused()
+    }
+
+    /// Takes in that the keys go to something else than the explorer.
+    pub fn blur_explorer(&mut self) {
+        self.explorer.blur();
+    }
+
     /// Queues the user's save of `path` with `text`, which was `base` when last loaded or saved.
     /// Refused once the folder is gone, with why, for the user.
     pub fn save(
