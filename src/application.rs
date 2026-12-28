@@ -13,8 +13,8 @@ use matcha_iced::lsp;
 
 use crate::prompt::{Answer, Prompt};
 use crate::{
-    analyzer, core, document, file, folder, layout, menu, project, settings, theme, uniforms,
-    viewer,
+    analyzer, core, document, file, folder, layout, menu, project, settings, theme, titlebar,
+    uniforms, viewer,
 };
 use transition::Drain;
 
@@ -29,6 +29,7 @@ pub struct Application {
     uniforms: uniforms::State,
     viewer: viewer::State,
     layout: layout::State,
+    titlebar: titlebar::State,
     mode: Mode,
     opener: folder::opener::Opener,
     /// The question the user is answering. Nothing else that would replace work runs until they
@@ -67,6 +68,7 @@ pub enum Message {
     Save,
     Uniforms(uniforms::Message),
     Layout(layout::Message),
+    Titlebar(titlebar::Message),
     Project(project::Message),
     Folder(folder::Message),
     Opener(folder::opener::Message),
@@ -95,6 +97,9 @@ pub enum Message {
 }
 
 impl Application {
+    /// Whether the window needs no bar from the system.
+    pub const DRAWS_WINDOW_BAR: bool = titlebar::DRAWN;
+
     pub fn new() -> (Self, Task<Message>) {
         match settings::storage::load() {
             Ok(settings) => Self::with_settings(settings.unwrap_or_default()),
@@ -136,6 +141,7 @@ impl Application {
             uniforms,
             viewer,
             layout: layout::State::new(),
+            titlebar: titlebar::State::default(),
             mode: Mode::Project(project::State::new(None, project.shader)),
             opener: folder::opener::Opener::default(),
             prompt: None,

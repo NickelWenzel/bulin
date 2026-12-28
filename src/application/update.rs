@@ -66,6 +66,16 @@ impl Application {
                 self.layout.update(message);
                 Task::none()
             }
+            Message::Titlebar(message) => {
+                let action = self.titlebar.update(message);
+                let task = action.task.map(Message::Titlebar);
+                match action.instruction {
+                    Some(titlebar::Instruction::Close) => {
+                        Task::batch([task, self.ask(Pending::Quit)])
+                    }
+                    None => task,
+                }
+            }
             Message::Project(message) => {
                 let Mode::Project(state) = &mut self.mode else {
                     return Task::none();

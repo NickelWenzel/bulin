@@ -1,4 +1,4 @@
-use iced::widget::{center, column, container, mouse_area, opaque, row, rule, space, stack, text};
+use iced::widget::{center, column, container, mouse_area, opaque, row, rule, stack, text};
 use iced::{Center, Element, Fill, Theme, color};
 
 use super::*;
@@ -27,16 +27,6 @@ impl Application {
             },
             Message::Layout,
         );
-        // Equal-width sides keep the title centered whatever the menus measure.
-        let header = row![
-            container(menu::view(self.menu, &self.mode, &self.settings).map(Message::Menu))
-                .width(Fill),
-            text(self.title()),
-            space::horizontal(),
-        ]
-        .align_y(Center)
-        .padding([2, 4]);
-
         let panes = container(panes).width(Fill).height(Fill).style(theme::line);
         let body: Element<'_, Message> = match &self.mode {
             Mode::Project(_) => panes.into(),
@@ -48,8 +38,6 @@ impl Application {
             .into(),
         };
         let content = column![
-            container(header).style(theme::panel),
-            line(rule::horizontal(1)),
             container(body).height(Fill),
             line(rule::horizontal(1)),
             self.status(),
@@ -66,20 +54,49 @@ impl Application {
             Modal::Settings(state) => state.view(&self.settings).map(Message::Settings),
         });
 
-        stack![content]
-            .push(layer.map(|layer| modal(layer, Some(Message::CloseModal))))
-            .push(
-                self.opener
-                    .view(current)
-                    .map(|opener| modal(opener.map(Message::Opener), Some(Message::Escape))),
-            )
+        let layers = [
+            layer.map(|layer| modal(layer, Some(Message::CloseModal))),
+            self.opener
+                .view(current)
+                .map(|opener| modal(opener.map(Message::Opener), Some(Message::Escape))),
             // Only an answer closes a question.
-            .push(
-                self.prompt
-                    .as_ref()
-                    .map(|prompt| modal(prompt.view().map(Message::Prompt), None)),
+            self.prompt
+                .as_ref()
+                .map(|prompt| modal(prompt.view().map(Message::Prompt), None)),
+        ];
+
+        // The bar stays above every layer, so the window can be moved while a question is open, but
+        // its menus wait.
+        let covered = layers.iter().any(Option::is_some);
+        let menus = menu::view(self.menu, !covered, &self.mode, &self.settings);
+        // Equal-width parts keep the title centered whatever the menus measure, and a long one off
+        // the buttons.
+        let header = row![
+            container(menus.map(Message::Menu)).width(Fill),
+            text(self.title())
+                .width(Fill)
+                .align_x(Center)
+                .wrapping(text::Wrapping::None)
+                .ellipsis(text::Ellipsis::Middle),
+            container(
+                self.titlebar
+                    .buttons()
+                    .map(|buttons| buttons.map(Message::Titlebar))
             )
-            .into()
+            .align_right(Fill),
+        ]
+        .align_y(Center)
+        .padding([2, 4]);
+        let header = container(header).style(theme::panel);
+
+        let window = column![
+            self.titlebar.bar(header, Message::Titlebar),
+            line(rule::horizontal(1)),
+            layers
+                .into_iter()
+                .fold(stack![content], |stack, layer| stack.push(layer)),
+        ];
+        self.titlebar.frame(window, Message::Titlebar)
     }
 
     /// What went wrong or needs attention, and what the analyzer found.

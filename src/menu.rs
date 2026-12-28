@@ -56,9 +56,10 @@ pub struct Entry {
     pub message: Option<Message>,
 }
 
-/// The menu bar, with the menu `open` below its title.
+/// The menu bar, with the menu `open` below its title. Its titles do nothing unless `enabled`.
 pub fn view<'a>(
     open: Option<Title>,
+    enabled: bool,
     mode: &Mode,
     settings: &core::Settings,
 ) -> Element<'a, Message> {
@@ -79,7 +80,7 @@ pub fn view<'a>(
                 };
                 theme::flat(theme, status)
             })
-            .on_press(Message::Show(title));
+            .on_press_maybe(enabled.then_some(Message::Show(title)));
         // While a menu is open, moving along the bar opens the others.
         let anchor: Element<'a, Message> = if open.is_some() && !is_open {
             mouse_area(anchor).on_enter(Message::Show(title)).into()

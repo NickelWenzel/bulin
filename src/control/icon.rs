@@ -33,6 +33,10 @@ pub const RESTART: char = '\u{ead2}';
 pub const TRASH: char = '\u{ea81}';
 pub const UNBIND: char = '\u{eabd}';
 pub const WARNING: char = '\u{ea6c}';
+pub const WINDOW_CLOSE: char = '\u{eab8}';
+pub const WINDOW_MAXIMIZE: char = '\u{eab9}';
+pub const WINDOW_MINIMIZE: char = '\u{eaba}';
+pub const WINDOW_RESTORE: char = '\u{eabb}';
 
 /// The icon `glyph`, one of this module's constants.
 pub fn icon<'a>(glyph: char) -> text::Text<'a, Theme> {
