@@ -19,11 +19,14 @@ let generation = 0
 // What the current generation sent before its server is up, in order: LSP messages and file
 // writes and deletions, which must reach the server in the order they were made.
 let queue = []
+// The files the server's workspace holds, their text by path.
+let held = new Map()
 
 function reset() {
   server?.dispose()
   server = null
   queue = []
+  held = new Map()
 }
 
 export function analyzer_begin() {
@@ -51,13 +54,15 @@ export function analyzer_start(mine, root, filesJson, onMessage, onFailed) {
     () => fail(`it did not start within ${START_TIMEOUT_MS / 1000} s`),
     START_TIMEOUT_MS,
   )
+  const files = JSON.parse(filesJson)
+  held = new Map(Object.entries(files))
   // Resolved against the page, so it works under any public URL.
   const url = new URL('wgsl-analyzer/index.js', document.baseURI).href
   import(url)
     .then(({ WgslAnalyzerServer }) =>
       WgslAnalyzerServer.start({
         root,
-        files: JSON.parse(filesJson),
+        files,
         onStderr: (line) => console.debug('[wgsl-analyzer]', line),
         onExit: (code) => fail(`it exited with code ${code}`),
       }),
@@ -87,9 +92,15 @@ function deliver(item) {
       server.sendMessage(item.message)
       break
     case 'write':
+      // The server reads files from another thread, which finds one empty or missing while it is
+      // written. Opening a folder writes the manifests again just as the server reads them, and it
+      // never looks at a manifest it couldn't read a second time.
+      if (held.get(item.path) === item.text) break
+      held.set(item.path, item.text)
       server.writeFile(item.path, item.text)
       break
     case 'delete':
+      held.delete(item.path)
       server.deleteFile(item.path)
       break
   }
