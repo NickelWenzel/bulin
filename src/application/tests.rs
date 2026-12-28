@@ -2685,10 +2685,7 @@ fn the_menus_offer_every_action_of_a_project_and_of_a_folder() {
         "SaveProjectAs",
         "OpenFolder",
     ];
-    assert_eq!(
-        offered(&driver),
-        [&project[..], &edit, &["ShowMain"], &view].concat()
-    );
+    assert_eq!(offered(&driver), [&project[..], &edit, &view].concat());
 
     let dir = folder();
     driver.enter(&dir);
@@ -3595,4 +3592,49 @@ fn save_as_does_not_save_the_file_as_well() {
     let mut driver = Driver::new();
     type_keys(&mut driver, "ctrl+shift+s");
     assert!(driver.app.documents.is_busy());
+}
+
+#[test]
+fn the_main_shader_can_be_shown_unless_it_is_in_front() {
+    let can_show = |driver: &Driver| offered(driver).contains(&"ShowMain".to_owned());
+    let dir = folder();
+    let mut driver = Driver::new();
+    assert!(!can_show(&driver));
+    driver.update(Message::Menu(menu::Message::CloseTab));
+    assert!(can_show(&driver), "the project's shader is closed");
+    type_keys(&mut driver, "ctrl+alt+m");
+    assert!(!can_show(&driver));
+
+    driver.enter(&dir);
+    assert!(!can_show(&driver));
+    show(&mut driver, "lib.wesl", LIB, "shade");
+    assert!(can_show(&driver), "another file is in front");
+    type_keys(&mut driver, "ctrl+alt+m");
+    assert_eq!(driver.content(), MAIN);
+    assert!(!can_show(&driver));
+
+    // The file opens again, to stay.
+    driver.update(Message::Menu(menu::Message::CloseTab));
+    assert_eq!(tabs(&driver), ["lib.wesl"]);
+    type_keys(&mut driver, "ctrl+alt+m");
+    let (id, document) = driver.app.documents.active().unwrap();
+    assert_eq!(document.content(), MAIN);
+    assert!(!driver.app.documents.is_temporary(id));
+
+    // The preview may cover the file in the same pane.
+    driver.update(Message::Menu(menu::Message::MoveTabRight));
+    driver.update(Message::Menu(menu::Message::ShowPreview));
+    assert!(!driver.app.layout.is_shown(layout::Tab::Document(id)));
+    assert!(can_show(&driver), "the preview covers it");
+    type_keys(&mut driver, "ctrl+alt+m");
+    assert!(driver.app.layout.is_shown(layout::Tab::Document(id)));
+}
+
+#[test]
+fn a_folder_without_a_main_file_has_none_to_show() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("lib.wesl"), LIB).unwrap();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    assert!(!offered(&driver).contains(&"ShowMain".to_owned()));
 }

@@ -339,10 +339,15 @@ impl Application {
                     menu::Message::ShowUniforms => {
                         self.layout.show(layout::Tab::Uniforms).map(Message::Layout)
                     }
-                    menu::Message::ShowMain => {
-                        self.documents.reveal_main();
-                        Task::none()
-                    }
+                    menu::Message::ShowMain => match &mut self.mode {
+                        Mode::Project(_) => {
+                            self.documents.reveal_main();
+                            Task::none()
+                        }
+                        Mode::Folder(state) => state
+                            .show_main(&mut self.documents, &mut self.analyzer, &self.settings)
+                            .map(Message::Folder),
+                    },
                     menu::Message::Settings => {
                         self.modal = Some(Modal::Settings(settings::State::new()));
                         return Task::none();
@@ -663,9 +668,22 @@ impl Application {
 
     /// What the menu `title` offers now.
     pub(super) fn entries(&self, title: menu::Title) -> Vec<menu::Entry> {
+        let has_main = match &self.mode {
+            Mode::Project(_) => true,
+            Mode::Folder(state) => state.main().is_some(),
+        };
+        // Another tab may cover the one the user worked on last.
+        let is_main_in_front = self.documents.active().is_some_and(|(id, document)| {
+            let is_main = match &self.mode {
+                Mode::Project(_) => self.documents.is_main(id),
+                Mode::Folder(state) => state.main().is_some_and(|main| document.is_at(main)),
+            };
+            is_main && self.layout.is_shown(layout::Tab::Document(id))
+        });
         menu::entries(
             title,
             &self.mode,
+            has_main && !is_main_in_front,
             &self.documents,
             &self.recent,
             &self.settings,
