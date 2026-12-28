@@ -2070,6 +2070,8 @@ fn deleting_a_directory_closes_every_file_in_it() {
     for file in ["lib/a.wesl", "lib/b.wesl"] {
         driver.changes(vec![changed(file, LIB)]);
         driver.explore(explorer::Message::Open(path(file)));
+        // A second click, so the next file opens beside this one.
+        driver.explore(explorer::Message::Open(path(file)));
     }
     rename(&mut driver, "lib", "shared");
     driver.pump();

@@ -34,6 +34,8 @@ pub struct State {
     /// The document that is the project's shader, `None` in a folder. It stays open when its tab is
     /// closed, since the project needs it.
     main: Option<Id>,
+    /// The document that only shows until the next one does, since the user just looks at it.
+    temporary: Option<Id>,
     /// The document that wants its tab in front, since it was opened or asked for.
     revealed: Option<Id>,
     /// How many documents were ever opened, which numbers the next one.
@@ -96,6 +98,31 @@ impl State {
         self.open.insert(id, document);
         self.reveal(id);
         id
+    }
+
+    /// Opens the document at `location` as [`State::open`] does, until the next one opens this way.
+    /// It stays once the user changes, saves or keeps it, as one that is open already does.
+    pub fn open_temporarily(
+        &mut self,
+        location: Location,
+        text: &str,
+        analyzer: &mut Analyzer,
+        settings: &core::Settings,
+    ) -> Id {
+        let opened = self.opened;
+        let id = self.open(location, text, analyzer, settings);
+        if self.opened > opened
+            && let Some(previous) = self.temporary.replace(id)
+            && !self.is_unsaved(previous)
+        {
+            self.close(previous, analyzer);
+        }
+        id
+    }
+
+    /// Has the document `id` stay open when the next one opens temporarily.
+    pub fn keep(&mut self, id: Id) {
+        self.temporary.take_if(|temporary| *temporary == id);
     }
 
     /// Opens `shader` as the project's, in place of every open document.
@@ -172,6 +199,7 @@ impl State {
     /// Closes the document `id`, whatever is unsaved. The project's shader only loses its tab.
     pub fn close(&mut self, id: Id, analyzer: &mut Analyzer) {
         self.recent.retain(|open| *open != id);
+        self.keep(id);
         if self.main != Some(id)
             && let Some(mut document) = self.open.remove(&id)
         {
@@ -187,6 +215,7 @@ impl State {
         self.open.clear();
         self.recent.clear();
         self.main = None;
+        self.temporary = None;
     }
 
     /// Closes the folder files `path` or inside it, whatever is unsaved.
@@ -288,6 +317,9 @@ impl State {
             return Action::none();
         };
         let mut action = run(document).map(Message::Document.with(id));
+        if document.is_dirty() {
+            self.keep(id);
+        }
         action.instruction = action.instruction.filter(|instruction| match instruction {
             document::Instruction::Changed => self.main == Some(id),
             document::Instruction::FileSaved(_) => true,
@@ -309,6 +341,7 @@ impl State {
     /// Saves the document `id`, as [`document::State::save`] does.
     pub fn save(&mut self, id: Id) -> Action<document::Save, Message> {
         self.failure = None;
+        self.keep(id);
         match self.open.get_mut(&id) {
             Some(document) => document.save().map(Message::Document.with(id)),
             None => Action::none(),
@@ -384,6 +417,11 @@ impl State {
     /// Whether `id` is the project's shader.
     pub fn is_main(&self, id: Id) -> bool {
         self.main == Some(id)
+    }
+
+    /// Whether `id` closes when the next document opens temporarily.
+    pub fn is_temporary(&self, id: Id) -> bool {
+        self.temporary == Some(id) && !self.is_unsaved(id)
     }
 
     /// Whether `id` has changes that only it holds. The project's shader has them in the project,
