@@ -117,7 +117,13 @@ impl Application {
         // The bar stays above every layer, so the window can be moved while a question is open, but
         // its menus wait.
         let covered = layers.iter().any(Option::is_some);
-        let menus = menu::view(self.menu, !covered, &self.mode, &self.settings);
+        let menus = menu::view(
+            self.menu,
+            !covered,
+            &self.mode,
+            &self.documents,
+            &self.settings,
+        );
         // Equal-width parts keep the title centered whatever the menus measure, and a long one off
         // the buttons.
         let header = row![

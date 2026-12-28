@@ -8,6 +8,7 @@ use crate::control::popover::popover;
 use crate::control::{icon, item};
 use crate::core;
 use crate::core::settings::Command;
+use crate::documents;
 use crate::theme;
 
 /// How wide an open menu is.
@@ -51,6 +52,8 @@ pub enum Message {
     PreviousTab,
     MoveTabRight,
     MoveTabLeft,
+    GoBack,
+    GoForward,
 
     Settings,
 }
@@ -71,6 +74,7 @@ pub fn view<'a>(
     open: Option<Title>,
     enabled: bool,
     mode: &Mode,
+    documents: &documents::State,
     settings: &core::Settings,
 ) -> Element<'a, Message> {
     let titles = [
@@ -99,7 +103,7 @@ pub fn view<'a>(
         };
         let menu = is_open.then(|| {
             let mut rows = Vec::new();
-            for group in entries(title, mode, settings) {
+            for group in entries(title, mode, documents, settings) {
                 if !rows.is_empty() {
                     rows.push(item::separator());
                 }
@@ -116,8 +120,14 @@ pub fn view<'a>(
 }
 
 /// The groups of entries in the menu `title`: a project's files and the project itself, or a
-/// folder's. Find and Replace can be used only while the find bar is available.
-pub fn entries(title: Title, mode: &Mode, settings: &core::Settings) -> Vec<Vec<Entry>> {
+/// folder's. Find and Replace can be used only while the find bar is available, and going back and
+/// forward only while there is a place to go to.
+pub fn entries(
+    title: Title,
+    mode: &Mode,
+    documents: &documents::State,
+    settings: &core::Settings,
+) -> Vec<Vec<Entry>> {
     let entry = |label, shortcut: &str, message| Entry {
         label,
         shortcut: shortcut.to_owned(),
@@ -193,6 +203,16 @@ pub fn entries(title: Title, mode: &Mode, settings: &core::Settings) -> Vec<Vec<
                 command("Uniforms", Command::ShowUniforms, Message::ShowUniforms),
             ])
             .collect(),
+            vec![
+                Entry {
+                    message: documents.leads(-1).then_some(Message::GoBack),
+                    ..command("Go Back", Command::GoBack, Message::GoBack)
+                },
+                Entry {
+                    message: documents.leads(1).then_some(Message::GoForward),
+                    ..command("Go Forward", Command::GoForward, Message::GoForward)
+                },
+            ],
             vec![
                 command("Next Tab", Command::NextTab, Message::NextTab),
                 command("Previous Tab", Command::PreviousTab, Message::PreviousTab),

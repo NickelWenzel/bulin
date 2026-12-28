@@ -15,6 +15,8 @@ pub enum Command {
     PreviousTab,
     MoveTabRight,
     MoveTabLeft,
+    GoBack,
+    GoForward,
     FocusPane1,
     FocusPane2,
     FocusPane3,
@@ -78,7 +80,7 @@ pub const SHADOWED: [&str; 33] = [
 ];
 
 impl Command {
-    pub const ALL: [Command; 29] = [
+    pub const ALL: [Command; 31] = [
         Command::ToggleInlayHints,
         Command::ToggleWhitespace,
         Command::CloseTab,
@@ -86,6 +88,8 @@ impl Command {
         Command::PreviousTab,
         Command::MoveTabRight,
         Command::MoveTabLeft,
+        Command::GoBack,
+        Command::GoForward,
         Command::FocusPane1,
         Command::FocusPane2,
         Command::FocusPane3,
@@ -120,6 +124,8 @@ impl Command {
             Self::PreviousTab => "Previous Tab",
             Self::MoveTabRight => "Move Tab to Next Pane",
             Self::MoveTabLeft => "Move Tab to Previous Pane",
+            Self::GoBack => "Go Back",
+            Self::GoForward => "Go Forward",
             Self::FocusPane1 => "Focus Pane 1",
             Self::FocusPane2 => "Focus Pane 2",
             Self::FocusPane3 => "Focus Pane 3",
@@ -163,6 +169,8 @@ impl Command {
             Self::PreviousTab => &["ctrl+pageup"],
             Self::MoveTabRight => &["ctrl+alt+right"],
             Self::MoveTabLeft => &["ctrl+alt+left"],
+            Self::GoBack => &["ctrl+alt+-"],
+            Self::GoForward => &["ctrl+shift+-"],
             Self::FocusPane1 => &["ctrl+1"],
             Self::FocusPane2 => &["ctrl+2"],
             Self::FocusPane3 => &["ctrl+3"],
@@ -204,6 +212,8 @@ impl Command {
                 | Self::PreviousTab
                 | Self::MoveTabRight
                 | Self::MoveTabLeft
+                | Self::GoBack
+                | Self::GoForward
                 | Self::ShowPreview
                 | Self::ShowUniforms
         ) && self.pane().is_none()

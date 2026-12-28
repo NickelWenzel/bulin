@@ -1,6 +1,6 @@
 use iced::Subscription;
 use iced::time::Instant;
-use matcha_core::{DocId, Severity, TreeSitterDef};
+use matcha_core::{DocId, Severity, Snapshot, TreeSitterDef};
 use matcha_iced::keymap::Keymap;
 use matcha_iced::lsp::client;
 use matcha_iced::lsp::update::jump;
@@ -511,6 +511,24 @@ impl State {
     pub fn selected(&self) -> String {
         let range = self.editor.selection();
         self.content()[range.start as usize..range.end as usize].to_owned()
+    }
+
+    /// The document's text as it is now.
+    pub fn snapshot(&self) -> Snapshot {
+        self.editor.document().snapshot()
+    }
+
+    /// The byte the cursor is at, the newest one when there are several.
+    pub fn cursor(&self) -> u32 {
+        self.editor.document().selections().newest().head()
+    }
+
+    /// The path that opens this document again once it is closed.
+    pub fn path(&self) -> Option<&Path> {
+        match &self.location {
+            Location::Untitled | Location::File(_) => None,
+            Location::Folder(path) | Location::Generated(path) => Some(path),
+        }
     }
 
     /// Selects `span` and scrolls to it.

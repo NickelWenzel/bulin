@@ -135,6 +135,8 @@ pub fn overrides(keybindings: &settings::Keybindings) -> Vec<(keymap::Chord, Opt
             | settings::Command::PreviousTab
             | settings::Command::MoveTabRight
             | settings::Command::MoveTabLeft
+            | settings::Command::GoBack
+            | settings::Command::GoForward
             | settings::Command::FocusPane1
             | settings::Command::FocusPane2
             | settings::Command::FocusPane3

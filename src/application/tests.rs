@@ -1769,6 +1769,107 @@ fn a_definition_opens_its_file_in_the_temporary_tab() {
     assert_eq!(driver.document().selected(), "mainBulin");
 }
 
+/// The keys of going back, or forward.
+fn turn_back(driver: &mut Driver, is_back: bool) {
+    driver.update(Message::KeyPressed {
+        key: Key::Character("-".into()),
+        physical: key::Physical::Code(key::Code::Minus),
+        modifiers: Modifiers::CTRL
+            | if is_back {
+                Modifiers::ALT
+            } else {
+                Modifiers::SHIFT
+            },
+    });
+}
+
+/// The name of the active document and the text after its cursor, up to the line's end.
+fn cursor(driver: &Driver) -> (String, String) {
+    let document = driver.document();
+    let content = document.content();
+    let rest = &content[document.cursor() as usize..];
+    let line = rest.lines().next().unwrap_or_default();
+    (document.name().to_owned(), line.to_owned())
+}
+
+#[test]
+fn going_back_and_forward_crosses_files_and_opens_closed_ones() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    let place = |file: &str, line: &str| (file.to_owned(), line.to_owned());
+    let main = place("main.wesl", "import package::lib::shade;");
+    let lib = place("lib.wesl", "(uv: vec2<f32>) -> vec4<f32> {");
+    let other = place("other.wesl", "() -> f32 {");
+    show(&mut driver, "lib.wesl", LIB, "shade");
+    // The temporary tab of the other file goes.
+    show(&mut driver, "other.wesl", OTHER, "unused");
+    assert_eq!(cursor(&driver), other);
+
+    turn_back(&mut driver, true);
+    assert_eq!(cursor(&driver), lib);
+    turn_back(&mut driver, true);
+    assert_eq!(cursor(&driver), main);
+    turn_back(&mut driver, true);
+    assert_eq!(cursor(&driver), main, "nothing before it");
+    turn_back(&mut driver, false);
+    assert_eq!(cursor(&driver), lib);
+
+    driver.update(Message::Menu(menu::Message::GoForward));
+    assert_eq!(cursor(&driver), other);
+    assert!(!offered(&driver).contains(&"GoForward".to_owned()));
+    driver.update(Message::Menu(menu::Message::GoBack));
+    assert_eq!(cursor(&driver), lib);
+
+    driver.update(Message::Menu(menu::Message::Settings));
+    turn_back(&mut driver, true);
+    assert_eq!(cursor(&driver), lib, "a modal is open");
+}
+
+#[test]
+fn going_back_passes_a_file_that_is_gone() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    show(&mut driver, "lib.wesl", LIB, "shade");
+    show(&mut driver, "other.wesl", OTHER, "unused");
+    fs::remove_file(dir.path().join("lib.wesl")).unwrap();
+    driver.changes(vec![Change::Removed(path("lib.wesl"))]);
+
+    turn_back(&mut driver, true);
+    let session = driver.app.sessions;
+    driver.update(Message::Folder(folder::Message::Opened {
+        session,
+        path: path("lib.wesl"),
+        result: Err(folder::Error::Missing),
+    }));
+    assert!(driver.app.notice.is_some());
+    assert_eq!(driver.document().name(), "other.wesl");
+    turn_back(&mut driver, true);
+
+    assert_eq!(driver.document().name(), "main.wesl");
+}
+
+#[test]
+fn another_folder_or_project_starts_without_places() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    show(&mut driver, "lib.wesl", LIB, "shade");
+    assert!(driver.app.documents.leads(-1));
+
+    let next = folder();
+    driver.open(&next);
+    // The folder writes its settings before it closes.
+    driver.pump();
+    driver.settings(next.path());
+    driver.pump();
+    driver.scan(&next, driver.app.sessions);
+
+    assert_eq!(tabs(&driver), ["main.wesl"]);
+    assert!(!driver.app.documents.leads(-1));
+}
+
 #[test]
 fn a_definition_waits_for_its_file_to_be_read() {
     let dir = folder();
@@ -2481,7 +2582,14 @@ fn the_explorer_takes_the_arrow_keys_only_while_nothing_covers_it() {
 fn offered(driver: &Driver) -> Vec<String> {
     [menu::Title::File, menu::Title::Edit, menu::Title::View]
         .into_iter()
-        .flat_map(|title| menu::entries(title, &driver.app.mode, &driver.app.settings))
+        .flat_map(|title| {
+            menu::entries(
+                title,
+                &driver.app.mode,
+                &driver.app.documents,
+                &driver.app.settings,
+            )
+        })
         .flatten()
         .filter_map(|entry| entry.message)
         .map(|message| format!("{message:?}"))

@@ -9,6 +9,7 @@ mod documents;
 mod explorer;
 mod file;
 mod folder;
+mod history;
 mod layout;
 mod menu;
 mod project;
