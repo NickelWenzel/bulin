@@ -1,0 +1,64 @@
+//! The entries of a menu.
+
+use iced::widget::{button, container, row, rule, text};
+use iced::{Center, Element, Fill, Theme, border};
+
+use super::icon::icon;
+use crate::theme;
+
+/// The space before a label, which holds its mark.
+const MARK: f32 = 20.0;
+
+/// An entry with the keys that do the same, sending `message`, or disabled without one. `mark` is
+/// the icon before its label.
+pub fn item<'a, Message: Clone + 'a>(
+    mark: Option<char>,
+    label: &'a str,
+    shortcut: String,
+    message: Option<Message>,
+) -> Element<'a, Message> {
+    let alpha = if message.is_some() { 0.7 } else { 0.4 };
+    button(
+        row![
+            container(mark.map(icon)).width(MARK),
+            text(label).width(Fill),
+            text(shortcut)
+                .size(theme::SMALL)
+                .style(move |theme: &Theme| text::Style {
+                    color: Some(theme.palette().background.base.text.scale_alpha(alpha)),
+                }),
+        ]
+        .align_y(Center),
+    )
+    .padding([3, 8])
+    .style(|theme: &Theme, status| {
+        let palette = theme.palette();
+        let text = palette.background.base.text;
+        let style = button::Style {
+            text_color: text,
+            border: border::rounded(theme::RADIUS),
+            ..button::Style::default()
+        };
+        match status {
+            button::Status::Active => style,
+            button::Status::Hovered | button::Status::Pressed => button::Style {
+                background: Some(palette.primary.base.color.into()),
+                text_color: palette.primary.base.text,
+                ..style
+            },
+            button::Status::Disabled => button::Style {
+                text_color: text.scale_alpha(0.4),
+                ..style
+            },
+        }
+    })
+    .on_press_maybe(message)
+    .into()
+}
+
+/// The line between two groups of entries.
+pub fn separator<'a, Message: 'a>() -> Element<'a, Message> {
+    container(rule::horizontal(1).style(rule::weak))
+        .padding([4, 0])
+        .into()
+}

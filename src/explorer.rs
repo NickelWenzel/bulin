@@ -4,19 +4,19 @@
 
 use std::collections::BTreeMap;
 
-use iced::advanced::text::{Position, Renderer as _};
+use iced::advanced::text::Position;
 use iced::advanced::widget::operate;
 use iced::keyboard::{self, key};
 use iced::widget::{
     self, button, column, container, mouse_area, operation, row, rule, scrollable, space, text,
     text_input,
 };
-use iced::{
-    Center, Element, Fill, Font, Renderer, Subscription, Task, Theme, border, font, padding,
-};
+use iced::{Center, Element, Fill, Font, Subscription, Task, Theme, border, font, padding};
 
 use crate::action::Action;
 use crate::control::context::context;
+use crate::control::icon::{self, icon};
+use crate::control::item::{item, separator};
 use crate::control::outside::outside;
 use crate::control::reveal::reveal;
 use crate::core::folder::{Change, Entry, Kind, Path};
@@ -711,16 +711,13 @@ impl State {
 
 /// The arrow before a directory: down when it is `expanded`, right when it isn't.
 fn chevron<'a>(expanded: bool) -> Element<'a, Message> {
-    let icon = if expanded {
-        Renderer::SCROLL_DOWN_ICON
+    icon(if expanded {
+        icon::CHEVRON_DOWN
     } else {
-        Renderer::SCROLL_RIGHT_ICON
-    };
-    text(icon)
-        .font(Renderer::ICON_FONT)
-        .size(10)
-        .width(CHEVRON)
-        .into()
+        icon::CHEVRON_RIGHT
+    })
+    .width(CHEVRON)
+    .into()
 }
 
 /// The lines leading from an entry `depth` levels down to the directories holding it.
@@ -748,13 +745,15 @@ fn menu<'a>(target: &Target, main: Option<&Path>) -> Element<'a, Message> {
     let creatable = !parent.as_ref().is_some_and(is_generated);
     let create = column![
         item(
-            "New File...",
-            "",
+            None,
+            "New File…",
+            String::new(),
             creatable.then(|| Message::NewFile(parent.clone()))
         ),
         item(
-            "New Folder...",
-            "",
+            None,
+            "New Folder…",
+            String::new(),
             creatable.then(|| Message::NewFolder(parent.clone()))
         ),
     ];
@@ -762,8 +761,9 @@ fn menu<'a>(target: &Target, main: Option<&Path>) -> Element<'a, Message> {
         let other = main != Some(&entry.path);
         column![
             item(
+                None,
                 "Set as Main",
-                "",
+                String::new(),
                 other.then(|| Message::SetMain(entry.path.clone()))
             ),
             separator(),
@@ -774,13 +774,15 @@ fn menu<'a>(target: &Target, main: Option<&Path>) -> Element<'a, Message> {
         column![
             separator(),
             item(
-                "Rename...",
-                "F2",
+                None,
+                "Rename…",
+                "F2".to_owned(),
                 changeable.then(|| Message::Rename(entry.path.clone()))
             ),
             item(
+                None,
                 "Delete",
-                "Delete",
+                "Delete".to_owned(),
                 changeable.then(|| Message::Delete(entry.path.clone()))
             ),
         ]
@@ -792,53 +794,6 @@ fn menu<'a>(target: &Target, main: Option<&Path>) -> Element<'a, Message> {
         .push(change)
         .width(200)
         .padding(4)
-        .into()
-}
-
-/// A menu entry with the key that does the same, sending `message`, or disabled without one.
-fn item<'a>(label: &'a str, shortcut: &'a str, message: Option<Message>) -> Element<'a, Message> {
-    let alpha = if message.is_some() { 0.6 } else { 0.4 };
-    button(
-        row![
-            text(label).size(theme::BODY).width(Fill),
-            text(shortcut)
-                .size(theme::SMALL)
-                .style(move |theme: &Theme| text::Style {
-                    color: Some(theme.palette().background.base.text.scale_alpha(alpha)),
-                }),
-        ]
-        .align_y(Center),
-    )
-    .padding([3, 10])
-    .style(|theme: &Theme, status| {
-        let palette = theme.palette();
-        let text = palette.background.base.text;
-        let style = button::Style {
-            text_color: text,
-            border: border::rounded(3),
-            ..button::Style::default()
-        };
-        match status {
-            button::Status::Active => style,
-            button::Status::Hovered | button::Status::Pressed => button::Style {
-                background: Some(palette.primary.base.color.into()),
-                text_color: palette.primary.base.text,
-                ..style
-            },
-            button::Status::Disabled => button::Style {
-                text_color: text.scale_alpha(0.4),
-                ..style
-            },
-        }
-    })
-    .on_press_maybe(message)
-    .into()
-}
-
-/// The line between two groups of menu entries.
-fn separator<'a>() -> Element<'a, Message> {
-    container(rule::horizontal(1).style(rule::weak))
-        .padding([4, 0])
         .into()
 }
 

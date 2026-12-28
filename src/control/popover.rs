@@ -3,8 +3,11 @@
 use iced::advanced::widget::{Operation, Tree};
 use iced::advanced::{Layout, Shell, Widget, layout, overlay, renderer};
 use iced::{
-    Element, Event, Length, Point, Rectangle, Size, Theme, Vector, border, keyboard, mouse,
+    Color, Element, Event, Length, Point, Rectangle, Shadow, Size, Theme, Vector, border, keyboard,
+    mouse,
 };
+
+use crate::theme;
 
 /// The space between the anchor and the panel, in logical pixels.
 const GAP: f32 = 4.0;
@@ -270,12 +273,17 @@ where
             renderer.fill_quad(
                 renderer::Quad {
                     bounds,
-                    border: border::rounded(4)
+                    border: border::rounded(theme::RADIUS)
                         .color(palette.background.strong.color)
                         .width(1),
+                    shadow: Shadow {
+                        color: Color::BLACK.scale_alpha(0.4),
+                        offset: Vector::new(0.0, 2.0),
+                        blur_radius: 8.0,
+                    },
                     ..renderer::Quad::default()
                 },
-                palette.background.base.color,
+                palette.background.weakest.color,
             );
 
             self.content.as_widget().draw(

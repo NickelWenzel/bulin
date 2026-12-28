@@ -1,5 +1,5 @@
-use iced::widget::{button, center, column, container, mouse_area, opaque, row, stack, text};
-use iced::{Center, Element, Fill, Font, Length, Theme, color};
+use iced::widget::{center, column, container, mouse_area, opaque, row, stack, text};
+use iced::{Center, Element, Fill, Length, Theme, color};
 
 use super::*;
 
@@ -42,7 +42,8 @@ impl Application {
             .join(" · ");
         // Equal-width sides keep the title centered whatever the menu and status measure.
         let header = row![
-            container(menu_icon()).width(Fill),
+            container(menu::view(self.menu, &self.mode, &self.settings).map(Message::Menu))
+                .width(Fill),
             text(title),
             container(text(self.document.status(&self.analyzer)).size(theme::SMALL))
                 .width(Fill)
@@ -68,7 +69,6 @@ impl Application {
         // The content keeps its place in the widget tree whether a modal is open or not, so
         // opening one doesn't reset the editor's document, the combo box or the panes.
         let layer = self.modal.as_ref().map(|layer| match layer {
-            Modal::Menu => menu::view(&self.mode, self.settings.editor.find).map(Message::Menu),
             Modal::Settings(state) => state.view(&self.settings).map(Message::Settings),
         });
 
@@ -99,14 +99,6 @@ impl Application {
     pub fn theme(&self) -> Theme {
         theme::theme()
     }
-}
-
-fn menu_icon<'a>() -> Element<'a, Message> {
-    const MENU_FONT: Font = Font::new("menu");
-
-    button(text('\u{0e9bd}').font(MENU_FONT))
-        .on_press(Message::ShowMenu)
-        .into()
 }
 
 /// `content` over a dimmed backdrop that swallows input, sending `on_blur` when clicked if there

@@ -20,7 +20,6 @@ fn main() -> iced::Result {
     .exit_on_close_request(false)
     .theme(Application::theme)
     .settings(Application::settings())
-    .fonts([include_bytes!("../fonts/menu.ttf").as_slice()])
     .fonts(matcha_iced::required_fonts().iter().copied())
     .run()
 }
