@@ -38,6 +38,8 @@ const MAIN: &str = "import package::lib::shade;\n\
 const LIB: &str = "fn shade(uv: vec2<f32>) -> vec4<f32> {\n\
         return vec4<f32>(uv, 0.0, 1.0);\n\
     }\n";
+/// A shader told apart by its color.
+const COLORED: &str = "fn mainBulin(pixel: bulin::Pixel) -> vec4<f32> { return vec4<f32>(0.123); }";
 const OTHER: &str = "fn unused() -> f32 {\n    return 1.0;\n}\n";
 
 fn path(text: &str) -> Path {
@@ -3410,6 +3412,7 @@ fn type_keys(driver: &mut Driver, chords: &str) {
             "end" => Key::Named(key::Named::End),
             "enter" => Key::Named(key::Named::Enter),
             "escape" => Key::Named(key::Named::Escape),
+            "f9" => Key::Named(key::Named::F9),
             "f10" => Key::Named(key::Named::F10),
             letter => Key::Character(letter.into()),
         };
@@ -3637,4 +3640,138 @@ fn a_folder_without_a_main_file_has_none_to_show() {
     let mut driver = Driver::new();
     driver.enter(&dir);
     assert!(!offered(&driver).contains(&"ShowMain".to_owned()));
+}
+
+/// Whether the program the preview shows contains `color`.
+fn previews(driver: &Driver, color: &str) -> bool {
+    driver.app.viewer.wgsl().contains(color)
+}
+
+#[test]
+fn the_preview_shows_the_tab_while_the_key_is_held() {
+    let dir = folder();
+    fs::write(dir.path().join("other.wesl"), COLORED).unwrap();
+    fs::write(dir.path().join("notes.txt"), "not a shader").unwrap();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    driver.explore(explorer::Message::Open(path("other.wesl")));
+    assert!(!previews(&driver, "0.123"), "the main file runs");
+
+    type_keys(&mut driver, "f9");
+    assert!(previews(&driver, "0.123"));
+    // The file read for the preview must not decide what recompiles afterwards.
+    driver.update(Message::PreviewTabEnded);
+    assert!(!previews(&driver, "0.123"));
+    driver.app.viewer.fail("stale".to_owned());
+    driver.changes(vec![changed("lib.wesl", &LIB.replace("0.0", "0.5"))]);
+    assert_eq!(driver.app.viewer.error(), None);
+
+    // The preview follows the user, and says why a tab doesn't run.
+    type_keys(&mut driver, "f9");
+    driver.explore(explorer::Message::Open(path("lib.wesl")));
+    let error = driver.app.viewer.error().unwrap();
+    assert!(error.contains("mainBulin"), "{error}");
+    driver.explore(explorer::Message::Open(path("notes.txt")));
+    for message in driver.outputs() {
+        driver.update(message);
+    }
+    assert_eq!(
+        driver.app.viewer.error(),
+        Some("notes.txt is not a shader.")
+    );
+    driver.update(Message::PreviewTabEnded);
+    assert_eq!(driver.app.viewer.error(), None);
+
+    driver.update(Message::Menu(menu::Message::Settings));
+    type_keys(&mut driver, "f9");
+    assert!(!driver.app.is_previewing_tab, "a modal is in front");
+}
+
+#[test]
+fn a_project_previews_another_shader_without_changing_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = Driver::new();
+    pick_project(&mut driver, &dir);
+    let shader = driver.app.documents.shader();
+    open_file(&mut driver, &dir, "second.wesl", COLORED);
+
+    type_keys(&mut driver, "f9");
+    assert!(previews(&driver, "0.123"));
+    assert_eq!(driver.app.documents.shader(), shader);
+    assert!(!driver.app.is_dirty());
+    driver.type_text("@");
+    assert!(driver.app.viewer.error().is_some(), "typing shows at once");
+    driver.update(Message::PreviewTabEnded);
+    assert_eq!(driver.app.viewer.error(), None);
+    assert!(!previews(&driver, "0.123"));
+}
+
+#[test]
+fn releasing_the_key_or_leaving_the_window_ends_the_tab_preview() {
+    let driver = Driver::new();
+    let ends = |event: iced::Event| {
+        let event = subscription::Event::Interaction {
+            window: window::Id::unique(),
+            event,
+            status: event::Status::Captured,
+        };
+        let _runtime = driver.runtime.enter();
+        subscription::into_recipes(driver.app.subscription())
+            .into_iter()
+            .any(|recipe| {
+                let mut stream = recipe.stream(stream::iter([event.clone()]).boxed());
+                matches!(
+                    stream.next().now_or_never(),
+                    Some(Some(Message::PreviewTabEnded))
+                )
+            })
+    };
+    let released = |named| {
+        iced::Event::Keyboard(keyboard::Event::KeyReleased {
+            key: Key::Named(named),
+            modified_key: Key::Named(named),
+            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            location: keyboard::Location::Standard,
+            modifiers: Modifiers::SHIFT,
+        })
+    };
+    assert!(ends(released(key::Named::F9)));
+    assert!(!ends(released(key::Named::F8)));
+    assert!(ends(iced::Event::Window(window::Event::Unfocused)));
+}
+
+#[test]
+fn the_tab_becomes_the_main_shader_by_keys() {
+    let can_set = |driver: &Driver| offered(driver).contains(&"SetMain".to_owned());
+    let set = "ctrl+shift+alt+m";
+    let dir = folder();
+    let mut driver = Driver::new();
+    let first = driver.app.documents.active().unwrap().0;
+    assert!(!can_set(&driver), "it is the main shader");
+    driver.type_text("x");
+    let id = open_file(&mut driver, &dir, "other.wesl", COLORED);
+    assert!(can_set(&driver));
+    type_keys(&mut driver, set);
+    assert!(driver.app.documents.is_main(id));
+    assert!(!driver.app.documents.is_main(first));
+    assert!(previews(&driver, "0.123"));
+    assert!(!can_set(&driver));
+
+    let dir = folder();
+    fs::write(dir.path().join("other.wesl"), COLORED).unwrap();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    assert!(!can_set(&driver));
+    driver.explore(explorer::Message::Open(path("other.wesl")));
+    type_keys(&mut driver, set);
+    driver.pump();
+    assert!(previews(&driver, "0.123"));
+    let settings = fs::read_to_string(dir.path().join(SETTINGS)).unwrap();
+    assert_eq!(
+        Settings::from_json(&settings).unwrap().main,
+        Some(path("other.wesl"))
+    );
+
+    driver.explore(explorer::Message::Open(path("wesl.toml")));
+    assert!(!can_set(&driver), "not a shader");
 }

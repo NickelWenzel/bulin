@@ -46,6 +46,11 @@ pub struct Application {
     menu: menu::State,
     /// The first of two chords, while the second is awaited.
     chord: Option<core::settings::Chord>,
+    /// Whether the key is held that has the preview show the document the user works on.
+    is_previewing_tab: bool,
+    /// The document the preview shows in place of the main shader, with its text when it last
+    /// loaded.
+    previewed: Option<(documents::Id, String)>,
     modal: Option<Modal>,
     settings: core::Settings,
     settings_writer: settings::Writer,
@@ -101,6 +106,8 @@ pub enum Message {
     },
     /// The user turned to something else than the second of two chords.
     ChordDropped,
+    /// The key was released that has the preview show a tab.
+    PreviewTabEnded,
     SettingsSaved(Result<(), settings::storage::Error>),
 }
 
@@ -167,6 +174,8 @@ impl Application {
             opening_folder: false,
             menu: menu::State::default(),
             chord: None,
+            is_previewing_tab: false,
+            previewed: None,
             modal: None,
             settings,
             settings_writer: settings::Writer::default(),

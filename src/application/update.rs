@@ -10,6 +10,17 @@ impl Application {
     pub fn update(&mut self, message: Message, now: Instant) -> Task<Message> {
         let task = self.handle(message, now);
 
+        // While the key is held the preview follows the user from tab to tab.
+        let previewed = self
+            .documents
+            .active()
+            .filter(|_| self.is_previewing_tab)
+            .map(|(id, document)| (id, document.content()));
+        if previewed != self.previewed {
+            self.previewed = previewed;
+            self.program_changed();
+        }
+
         // Documents open and close in many places, so their tabs follow in one.
         self.layout.follow(self.documents.tabs());
         // The cursor moves in many ways too, and jumps show in where it ends up.
@@ -348,6 +359,31 @@ impl Application {
                             .show_main(&mut self.documents, &mut self.analyzer, &self.settings)
                             .map(Message::Folder),
                     },
+                    menu::Message::SetMain => {
+                        let Some((id, document)) = self.documents.active() else {
+                            return Task::none();
+                        };
+                        let task = match &mut self.mode {
+                            Mode::Project(_) => {
+                                self.documents.set_main(id, &mut self.analyzer);
+                                self.program_changed();
+                                Task::none()
+                            }
+                            Mode::Folder(state) => {
+                                let Some(path) = document.path().cloned() else {
+                                    return Task::none();
+                                };
+                                let action = state.set_main(path, &mut self.notice);
+                                if let Some(folder::Instruction::ProgramChanged) =
+                                    action.instruction
+                                {
+                                    self.program_changed();
+                                }
+                                action.task.map(Message::Folder)
+                            }
+                        };
+                        Task::batch([self.documents.focus(), task])
+                    }
                     menu::Message::Settings => {
                         self.modal = Some(Modal::Settings(settings::State::new()));
                         return Task::none();
@@ -621,6 +657,14 @@ impl Application {
                     Some(core::settings::Command::ShowUniforms) => {
                         return self.layout.show(layout::Tab::Uniforms).map(Message::Layout);
                     }
+                    Some(core::settings::Command::PreviewTab) => {
+                        self.is_previewing_tab = true;
+                        return if is_second {
+                            self.documents.focus()
+                        } else {
+                            Task::none()
+                        };
+                    }
                     Some(core::settings::Command::FocusMenuBar) => {
                         self.menu.focus();
                         return operate(focusable::unfocus());
@@ -652,6 +696,10 @@ impl Application {
                 self.chord = None;
                 Task::none()
             }
+            Message::PreviewTabEnded => {
+                self.is_previewing_tab = false;
+                Task::none()
+            }
             Message::SettingsSaved(result) => {
                 let task = self.settings_writer.saved(&result, &self.settings);
                 if let Err(error) = result {
@@ -673,17 +721,26 @@ impl Application {
             Mode::Folder(state) => state.main().is_some(),
         };
         // Another tab may cover the one the user worked on last.
-        let is_main_in_front = self.documents.active().is_some_and(|(id, document)| {
-            let is_main = match &self.mode {
-                Mode::Project(_) => self.documents.is_main(id),
-                Mode::Folder(state) => state.main().is_some_and(|main| document.is_at(main)),
-            };
-            is_main && self.layout.is_shown(layout::Tab::Document(id))
+        let front = self
+            .documents
+            .active()
+            .filter(|(id, _)| self.layout.is_shown(layout::Tab::Document(*id)));
+        let is_main_in_front = front.is_some_and(|(id, document)| match &self.mode {
+            Mode::Project(_) => self.documents.is_main(id),
+            Mode::Folder(state) => state.main().is_some_and(|main| document.is_at(main)),
+        });
+        let can_set_main = front.is_some_and(|(_, document)| {
+            !is_main_in_front
+                && match &self.mode {
+                    Mode::Project(_) => !document.is_generated(),
+                    Mode::Folder(_) => document.path().is_some_and(core::folder::is_shader),
+                }
         });
         menu::entries(
             title,
             &self.mode,
             has_main && !is_main_in_front,
+            can_set_main,
             &self.documents,
             &self.recent,
             &self.settings,
@@ -951,14 +1008,20 @@ impl Application {
         ])
     }
 
-    /// Shows the current program and gives the analyzer its uniforms package.
+    /// Shows the program of the main shader, or of the tab to preview in its place, and gives the
+    /// analyzer its uniforms package.
     pub(super) fn program_changed(&mut self) {
         let time = self.uniforms.time();
         let uniforms = self.uniforms.uniforms();
+        let previewed = self
+            .previewed
+            .as_ref()
+            .and_then(|(id, _)| self.documents.get(*id));
         match &mut self.mode {
             Mode::Project(state) => {
                 let text = self.documents.shader();
                 state.text_edited(&text);
+                let text = previewed.map_or(text, document::State::content);
                 let program = core::Program::project(text, uniforms.clone(), time);
                 self.viewer.load(&program);
             }
@@ -967,16 +1030,26 @@ impl Application {
             Mode::Folder(state) if !state.is_scanned() => {
                 self.viewer.wait("Loading the folder…".to_owned());
             }
-            Mode::Folder(state) => match state.program(uniforms.clone(), time) {
-                Some(Ok(program)) => {
-                    let read = self.viewer.load(&program);
-                    state.compiled(read);
+            Mode::Folder(state) => {
+                let file = previewed
+                    .and_then(document::State::path)
+                    .or_else(|| state.main());
+                match file {
+                    Some(file) if !core::folder::is_shader(file) => {
+                        self.viewer.fail(format!("{file} is not a shader."));
+                    }
+                    Some(file) => match state.program(file, uniforms.clone(), time) {
+                        Ok(program) => {
+                            let read = self.viewer.load(&program);
+                            state.compiled(read);
+                        }
+                        Err(error) => self.viewer.fail(error.to_string()),
+                    },
+                    None => self
+                        .viewer
+                        .wait("This folder has no main file. Set one in the explorer.".to_owned()),
                 }
-                Some(Err(error)) => self.viewer.fail(error.to_string()),
-                None => self
-                    .viewer
-                    .wait("This folder has no main file. Set one in the explorer.".to_owned()),
-            },
+            }
         }
         let package = core::program::uniforms_package(time, uniforms);
         self.analyzer.set_uniforms(&package);

@@ -32,6 +32,7 @@ pub const PREVIEW: char = '\u{eb2f}';
 pub const RESTART: char = '\u{ead2}';
 #[cfg(target_arch = "wasm32")]
 pub const TRASH: char = '\u{ea81}';
+pub const STAR: char = '\u{eb59}';
 pub const SETTINGS: char = '\u{eb52}';
 pub const UNBIND: char = '\u{eabd}';
 pub const WARNING: char = '\u{ea6c}';

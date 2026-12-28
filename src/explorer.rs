@@ -671,7 +671,8 @@ impl State {
             .width(Fill)
             .wrapping(text::Wrapping::None)
             .ellipsis(text::Ellipsis::End);
-        let role = (main == Some(path)).then(|| text("main").size(theme::SMALL));
+        let role =
+            (main == Some(path)).then(|| icon::hint(icon(icon::STAR).size(14), "Main shader"));
 
         let selected = self.focused && self.selected.as_ref() == Some(path);
         let open = document == Some(path);

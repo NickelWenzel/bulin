@@ -366,19 +366,7 @@ impl State {
                         self.is_kept = true;
                         Action::task(self.open(path, None, documents, analyzer, settings))
                     }
-                    Some(explorer::Instruction::SetMain(path)) => {
-                        if let Err(error) = Module::of(self.root.as_ref(), &path) {
-                            *notice = Some(format!("{path} can't be the main file: {error}"));
-                            Action::none()
-                        } else {
-                            self.settings.main = Some(path);
-                            // Choosing a main file is a deliberate change, so it may replace
-                            // settings that couldn't be read.
-                            self.settings_locked = false;
-                            Action::task(self.persist())
-                                .with_instruction(Instruction::ProgramChanged)
-                        }
-                    }
+                    Some(explorer::Instruction::SetMain(path)) => self.set_main(path, notice),
                     Some(
                         explorer::Instruction::Create { path, .. }
                         | explorer::Instruction::Rename { from: path, .. }
@@ -638,6 +626,23 @@ impl State {
         self.settings.main.as_ref()
     }
 
+    /// Makes `path` the main file, or says in `notice` why it can't be.
+    pub fn set_main(
+        &mut self,
+        path: Path,
+        notice: &mut Option<String>,
+    ) -> Action<Instruction, Message> {
+        if let Err(error) = Module::of(self.root.as_ref(), &path) {
+            *notice = Some(format!("{path} can't be the main file: {error}"));
+            return Action::none();
+        }
+        self.settings.main = Some(path);
+        // Choosing a main file is a deliberate change, so it may replace settings that couldn't be
+        // read.
+        self.settings_locked = false;
+        Action::task(self.persist()).with_instruction(Instruction::ProgramChanged)
+    }
+
     /// Opens the main file to stay, or turns to it when it is open.
     pub fn show_main(
         &mut self,
@@ -745,21 +750,20 @@ impl State {
         self.enqueue(path, text, Expect::Anything)
     }
 
-    /// The program of the main file with `uniforms` and `time`, or `None` while there is no main
-    /// file.
+    /// The program that runs `file` with `uniforms` and `time`.
     pub fn program(
         &self,
+        file: &Path,
         uniforms: Uniforms,
         time: Option<f32>,
-    ) -> Option<Result<Program, program::Error>> {
-        let main = self.settings.main.as_ref()?;
-        Some(Program::folder(
+    ) -> Result<Program, program::Error> {
+        Program::folder(
             Arc::clone(self.mirror.files()),
             self.root.clone(),
-            main,
+            file,
             uniforms,
             time,
-        ))
+        )
     }
 
     /// Takes in the modules the last compile read, `None` when it failed before telling.

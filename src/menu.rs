@@ -67,6 +67,8 @@ pub enum Message {
     ToggleWhitespace,
     /// Show the project's shader, whose tab may be closed.
     ShowMain,
+    /// Make the document the user works on the main shader.
+    SetMain,
     ShowPreview,
     ShowUniforms,
     CloseTab,
@@ -608,11 +610,12 @@ pub fn find(command: Command, entries: impl Fn(Title) -> Vec<Entry>) -> Option<M
 /// The entries of the menu `title`: a project's files and the project itself, or a
 /// folder's. Find and Replace can be used only while the find bar is available, and going back and
 /// forward only while there is a place to go to. The main shader can be shown only when
-/// `can_show_main`. The recent folders come before the recent projects.
+/// `can_show_main`, and the document in front become it only when `can_set_main`. The recent folders come before the recent projects.
 pub fn entries(
     title: Title,
     mode: &Mode,
     can_show_main: bool,
+    can_set_main: bool,
     documents: &documents::State,
     recent: &recent::State,
     settings: &core::Settings,
@@ -728,6 +731,14 @@ pub fn entries(
                 Entry {
                     message: can_show_main.then_some(Message::ShowMain),
                     ..command("&Main Shader", Command::ShowMain, Message::ShowMain)
+                },
+                Entry {
+                    message: can_set_main.then_some(Message::SetMain),
+                    ..command(
+                        "Set Tab &as Main Shader",
+                        Command::SetMain,
+                        Message::SetMain,
+                    )
                 },
                 command("&Preview", Command::ShowPreview, Message::ShowPreview),
                 command("&Uniforms", Command::ShowUniforms, Message::ShowUniforms),
