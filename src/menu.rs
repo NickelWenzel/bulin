@@ -42,6 +42,8 @@ pub enum Message {
     Replace,
     ToggleInlayHints,
     ToggleWhitespace,
+    ShowPreview,
+    ShowUniforms,
     Settings,
 }
 
@@ -169,6 +171,10 @@ pub fn entries(title: Title, mode: &Mode, settings: &core::Settings) -> Vec<Vec<
             ]
         }
         Title::View => vec![
+            vec![
+                entry("Preview", "", Message::ShowPreview),
+                entry("Uniforms", "", Message::ShowUniforms),
+            ],
             vec![
                 Entry {
                     checked: settings.editor.inlay_hints,

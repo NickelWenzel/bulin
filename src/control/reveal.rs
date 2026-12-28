@@ -1,8 +1,8 @@
 //! Scrolling just far enough to show a part of a scrollable's content.
 
 use iced::advanced::widget;
-use iced::advanced::widget::operation::{Animation, Operation, Scrollable, scrollable};
-use iced::{Rectangle, Size, Vector};
+use iced::advanced::widget::operation::{Animation, Operation, Outcome, Scrollable, scrollable};
+use iced::{Rectangle, Size, Task, Vector};
 
 /// Scrolls the scrollable `target` until the `height` of its content from `top` down shows. It
 /// stays where it is when that shows already.
@@ -54,6 +54,74 @@ impl<T> Operation<T> for Reveal {
             bounds,
             content,
         );
+    }
+}
+
+/// Scrolls the horizontal scrollable `target` until the container `part` in it shows. It stays
+/// where it is when that shows already.
+pub fn reveal_part<T: Send + 'static>(target: widget::Id, part: widget::Id) -> Task<T> {
+    widget::operate(Find {
+        target,
+        part,
+        view: None,
+        found: None,
+    })
+}
+
+struct Find {
+    target: widget::Id,
+    part: widget::Id,
+    /// Where the scrollable is and how far it is scrolled.
+    view: Option<(Rectangle, f32)>,
+    /// Where the part is, as if the scrollable weren't scrolled.
+    found: Option<Rectangle>,
+}
+
+impl<T: Send + 'static> Operation<T> for Find {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+        operate(self);
+    }
+
+    fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle, _viewport: &Rectangle) {
+        if id == Some(&self.part) {
+            self.found = Some(bounds);
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&widget::Id>,
+        bounds: Rectangle,
+        _content: Size,
+        translation: Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        if id == Some(&self.target) {
+            self.view = Some((bounds, translation.x));
+        }
+    }
+
+    fn finish(&self) -> Outcome<T> {
+        let (Some((view, scrolled)), Some(part)) = (self.view, self.found) else {
+            return Outcome::None;
+        };
+        let left = part.x - view.x;
+        let lowest = left + part.width - view.width;
+        let x = if scrolled > left {
+            left
+        } else if scrolled < lowest {
+            lowest
+        } else {
+            return Outcome::None;
+        };
+        Outcome::Chain(Box::new(scrollable::scroll_to(
+            self.target.clone(),
+            scrollable::AbsoluteOffset {
+                x: Some(x),
+                y: None,
+            },
+            Animation::Instant,
+        )))
     }
 }
 

@@ -2075,6 +2075,8 @@ fn the_menus_offer_every_action_of_a_project_and_of_a_folder() {
         "Redo",
         "Find",
         "Replace",
+        "ShowPreview",
+        "ShowUniforms",
         "ToggleInlayHints",
         "ToggleWhitespace",
         "Settings",

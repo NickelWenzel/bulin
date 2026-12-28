@@ -8,6 +8,20 @@ use crate::action::Action;
 
 impl Application {
     pub fn update(&mut self, message: Message, now: Instant) -> Task<Message> {
+        let task = self.handle(message, now);
+
+        // Documents open and close in many places, so their tabs follow in one.
+        self.layout.follow(&self.documents.tabs());
+        match self.documents.take_revealed() {
+            Some(id) => {
+                let reveal = self.layout.show(layout::Tab::Document(id));
+                Task::batch([task, reveal.map(Message::Layout)])
+            }
+            None => task,
+        }
+    }
+
+    fn handle(&mut self, message: Message, now: Instant) -> Task<Message> {
         match message {
             Message::Documents(message) => {
                 let action =
@@ -62,8 +76,12 @@ impl Application {
                 }
             }
             Message::Layout(message) => {
-                self.layout.update(message);
-                Task::none()
+                let action = self.layout.update(message);
+                match action.instruction {
+                    Some(layout::Instruction::Used(id)) => self.documents.used(id),
+                    None => {}
+                }
+                action.task.map(Message::Layout)
             }
             Message::Titlebar(message) => {
                 let action = self.titlebar.update(message);
@@ -208,6 +226,12 @@ impl Application {
                         self.settings.editor.render_whitespace =
                             !self.settings.editor.render_whitespace;
                         self.settings_changed(now)
+                    }
+                    menu::Message::ShowPreview => {
+                        self.layout.show(layout::Tab::Preview).map(Message::Layout)
+                    }
+                    menu::Message::ShowUniforms => {
+                        self.layout.show(layout::Tab::Uniforms).map(Message::Layout)
                     }
                     menu::Message::Settings => {
                         self.modal = Some(Modal::Settings(settings::State::new()));
