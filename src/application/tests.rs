@@ -2389,11 +2389,62 @@ fn offered(driver: &Driver) -> Vec<String> {
 }
 
 #[test]
+fn closing_a_tab_shows_the_one_used_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = Driver::new();
+    let first = open_file(&mut driver, &dir, "first.wesl", LIB);
+    open_file(&mut driver, &dir, "second.wesl", OTHER);
+    let third = open_file(&mut driver, &dir, "third.wesl", MAIN);
+    for id in [first, third] {
+        driver.update(Message::Layout(layout::Message::Selected(
+            layout::Tab::Document(id),
+        )));
+    }
+
+    close(&mut driver, third);
+
+    assert_eq!(driver.app.documents.active().unwrap().0, first);
+    assert!(driver.app.layout.is_shown(layout::Tab::Document(first)));
+}
+
+#[test]
+fn shortcuts_turn_and_close_the_tabs_unless_something_covers_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = Driver::new();
+    let first = open_file(&mut driver, &dir, "first.wesl", LIB);
+    let second = open_file(&mut driver, &dir, "second.wesl", OTHER);
+    let press = |driver: &mut Driver, key: Key, modifiers| {
+        driver.update(Message::KeyPressed {
+            key,
+            physical: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            modifiers,
+        });
+        driver.app.documents.active().map(|(id, _)| id)
+    };
+    let page_down = || Key::Named(key::Named::PageDown);
+    let page_up = || Key::Named(key::Named::PageUp);
+
+    assert_eq!(press(&mut driver, page_down(), Modifiers::ALT), Some(first));
+    assert_eq!(press(&mut driver, page_up(), Modifiers::ALT), Some(second));
+
+    driver.update(Message::Menu(menu::Message::Settings));
+    let w = || Key::Character("w".into());
+    press(&mut driver, w(), Modifiers::CTRL);
+    assert_eq!(tabs(&driver).len(), 2);
+    driver.update(Message::Escape);
+
+    assert_eq!(press(&mut driver, w(), Modifiers::CTRL), Some(first));
+    assert_eq!(tabs(&driver), ["first.wesl"]);
+}
+
+#[test]
 fn the_menus_offer_every_action_of_a_project_and_of_a_folder() {
     let edit = ["Undo", "Redo", "Find", "Replace"];
     let view = [
         "ShowPreview",
         "ShowUniforms",
+        "NextTab",
+        "PreviousTab",
         "ToggleInlayHints",
         "ToggleWhitespace",
         "Settings",
@@ -2404,6 +2455,7 @@ fn the_menus_offer_every_action_of_a_project_and_of_a_folder() {
         "OpenFile",
         "SaveFile",
         "SaveFileAs",
+        "CloseTab",
         "NewProject",
         "OpenProject",
         "SaveProject",
@@ -2417,7 +2469,13 @@ fn the_menus_offer_every_action_of_a_project_and_of_a_folder() {
 
     let dir = folder();
     driver.enter(&dir);
-    let folder = ["SaveFile", "OpenFolder", "OpenProject", "CloseFolder"];
+    let folder = [
+        "SaveFile",
+        "CloseTab",
+        "OpenFolder",
+        "OpenProject",
+        "CloseFolder",
+    ];
     assert_eq!(offered(&driver), [&folder[..], &edit, &view].concat());
 
     driver.app.settings.editor.find = false;

@@ -21,6 +21,35 @@ impl Application {
         }
     }
 
+    /// Has the documents follow what the user did to the tabs.
+    fn arranged(&mut self, action: Action<layout::Instruction, layout::Message>) -> Task<Message> {
+        let task = action.task.map(Message::Layout);
+        match action.instruction {
+            Some(layout::Instruction::Used(id)) => {
+                self.documents.used(id);
+                task
+            }
+            Some(layout::Instruction::Selected(id)) => {
+                self.documents.used(id);
+                Task::batch([task, self.documents.focus()])
+            }
+            Some(layout::Instruction::Keep(id)) => {
+                self.documents.keep(id);
+                self.documents.used(id);
+                Task::batch([task, self.documents.focus()])
+            }
+            Some(layout::Instruction::Close(id)) => {
+                Task::batch([task, self.ask(Pending::CloseTab(id))])
+            }
+            Some(layout::Instruction::SetMain(id)) => {
+                self.documents.set_main(id, &mut self.analyzer);
+                self.program_changed();
+                task
+            }
+            None => task,
+        }
+    }
+
     fn handle(&mut self, message: Message, now: Instant) -> Task<Message> {
         match message {
             Message::Documents(message) => {
@@ -77,31 +106,7 @@ impl Application {
             }
             Message::Layout(message) => {
                 let action = self.layout.update(message);
-                match action.instruction {
-                    Some(layout::Instruction::Used(id)) => self.documents.used(id),
-                    Some(
-                        instruction @ (layout::Instruction::Selected(id)
-                        | layout::Instruction::Keep(id)),
-                    ) => {
-                        if matches!(instruction, layout::Instruction::Keep(_)) {
-                            self.documents.keep(id);
-                        }
-                        self.documents.used(id);
-                        return Task::batch([
-                            action.task.map(Message::Layout),
-                            self.documents.focus(),
-                        ]);
-                    }
-                    Some(layout::Instruction::Close(id)) => {
-                        return self.ask(Pending::CloseTab(id));
-                    }
-                    Some(layout::Instruction::SetMain(id)) => {
-                        self.documents.set_main(id, &mut self.analyzer);
-                        self.program_changed();
-                    }
-                    None => {}
-                }
-                action.task.map(Message::Layout)
+                self.arranged(action)
             }
             Message::Titlebar(message) => {
                 let action = self.titlebar.update(message);
@@ -246,6 +251,18 @@ impl Application {
                         self.settings.editor.render_whitespace =
                             !self.settings.editor.render_whitespace;
                         self.settings_changed(now)
+                    }
+                    menu::Message::CloseTab => {
+                        let action = self.layout.close_shown();
+                        self.arranged(action)
+                    }
+                    menu::Message::NextTab => {
+                        let action = self.layout.turn(1);
+                        self.arranged(action)
+                    }
+                    menu::Message::PreviousTab => {
+                        let action = self.layout.turn(-1);
+                        self.arranged(action)
                     }
                     menu::Message::ShowPreview => {
                         self.layout.show(layout::Tab::Preview).map(Message::Layout)
@@ -458,7 +475,27 @@ impl Application {
                         self.settings.editor.render_whitespace =
                             !self.settings.editor.render_whitespace;
                     }
-                    _ => return Task::none(),
+                    // Behind a modal or a question the user doesn't look at the tabs.
+                    Some(_) if self.is_covered() => return Task::none(),
+                    Some(core::settings::Command::CloseTab) => {
+                        let action = self.layout.close_shown();
+                        return self.arranged(action);
+                    }
+                    Some(core::settings::Command::NextTab) => {
+                        let action = self.layout.turn(1);
+                        return self.arranged(action);
+                    }
+                    Some(core::settings::Command::PreviousTab) => {
+                        let action = self.layout.turn(-1);
+                        return self.arranged(action);
+                    }
+                    Some(core::settings::Command::ShowPreview) => {
+                        return self.layout.show(layout::Tab::Preview).map(Message::Layout);
+                    }
+                    Some(core::settings::Command::ShowUniforms) => {
+                        return self.layout.show(layout::Tab::Uniforms).map(Message::Layout);
+                    }
+                    Some(_) | None => return Task::none(),
                 }
                 self.settings_changed(now)
             }

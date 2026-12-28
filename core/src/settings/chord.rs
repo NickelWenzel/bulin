@@ -186,6 +186,15 @@ impl Chord {
         self.to_string()
             .split('+')
             .map(|part| {
+                // Two words in one.
+                if let Some(direction) = part.strip_prefix("page") {
+                    let page = if direction == "up" {
+                        "PageUp"
+                    } else {
+                        "PageDown"
+                    };
+                    return page.to_owned();
+                }
                 let mut characters = part.chars();
                 characters
                     .next()
@@ -294,6 +303,7 @@ mod tests {
     fn labels_capitalize_each_key() {
         assert_eq!(chord("ctrl+alt+w").label(), "Ctrl+Alt+W");
         assert_eq!(chord("shift+f12").label(), "Shift+F12");
+        assert_eq!(chord("alt+pagedown").label(), "Alt+PageDown");
     }
 
     #[test]

@@ -212,22 +212,10 @@ impl State {
                 self.sidebar = width;
                 Action::none()
             }
-            Message::Selected(tab) => {
-                let action = Action::task(self.show(tab));
-                match tab {
-                    Tab::Document(id) => action.with_instruction(Instruction::Selected(id)),
-                    Tab::Preview | Tab::Uniforms => action,
-                }
-            }
+            Message::Selected(tab) => self.select(tab),
             Message::Closed(tab) => {
                 self.menu = None;
-                match tab {
-                    Tab::Document(id) => Action::instruction(Instruction::Close(id)),
-                    Tab::Preview | Tab::Uniforms => {
-                        self.retain(|open| open != tab);
-                        Action::none()
-                    }
-                }
+                self.close(tab)
             }
             Message::Kept(tab) => match tab {
                 Tab::Document(id) => Action::instruction(Instruction::Keep(id)),
@@ -330,6 +318,53 @@ impl State {
         };
         group.shown = index;
         reveal_part(group.strip.clone(), tab.id())
+    }
+
+    /// Closes the tab that shows in the pane where the user last worked on a document.
+    pub fn close_shown(&mut self) -> Action<Instruction, Message> {
+        match self.panes.get(self.home).and_then(Group::shown) {
+            Some(tab) => self.close(tab),
+            None => Action::none(),
+        }
+    }
+
+    /// Turns to the tab next to the one that shows in the pane where the user last worked on a
+    /// document: `by` tabs further, going around at the ends.
+    pub fn turn(&mut self, by: isize) -> Action<Instruction, Message> {
+        let next = self.panes.get(self.home).and_then(|group| {
+            let index = group.shown.checked_add_signed(by);
+            index
+                .and_then(|index| group.tabs.get(index))
+                .or(if by < 0 {
+                    group.tabs.last()
+                } else {
+                    group.tabs.first()
+                })
+                .copied()
+        });
+        match next {
+            Some(tab) => self.select(tab),
+            None => Action::none(),
+        }
+    }
+
+    fn select(&mut self, tab: Tab) -> Action<Instruction, Message> {
+        let action = Action::task(self.show(tab));
+        match tab {
+            Tab::Document(id) => action.with_instruction(Instruction::Selected(id)),
+            Tab::Preview | Tab::Uniforms => action,
+        }
+    }
+
+    /// Closes `tab`, unless it is a document, which may have unsaved changes.
+    fn close(&mut self, tab: Tab) -> Action<Instruction, Message> {
+        match tab {
+            Tab::Document(id) => Action::instruction(Instruction::Close(id)),
+            Tab::Preview | Tab::Uniforms => {
+                self.retain(|open| open != tab);
+                Action::none()
+            }
+        }
     }
 
     /// Moves `tab` between the tabs of `pane`, before the one with this `index` or behind them all.
@@ -773,6 +808,36 @@ mod tests {
             assert_eq!(order(&state), order_after.map(id), "{from} before {to}");
             assert!(state.is_shown(tab), "{from} before {to}");
         }
+    }
+
+    #[test]
+    fn turning_goes_around_the_strip() {
+        let (mut state, _) = with_documents(3);
+        let _ = state.update(Message::Selected(Tab::Document(id(1))));
+        let mut turn = |by| match state.turn(by).instruction {
+            Some(Instruction::Selected(id)) => id,
+            _ => panic!("a document shows"),
+        };
+
+        assert_eq!([turn(1), turn(1), turn(1)], [id(2), id(3), id(1)]);
+        assert_eq!([turn(-1), turn(-1)], [id(3), id(2)]);
+    }
+
+    #[test]
+    fn closing_what_shows_asks_for_a_document_and_closes_the_preview() {
+        let (mut state, _) = with_documents(1);
+        let action = state.close_shown();
+        assert!(matches!(action.instruction, Some(Instruction::Close(open)) if open == id(1)));
+
+        let (pane, _) = state.find(Tab::Document(id(1))).unwrap();
+        let _ = drag(
+            &mut state,
+            Tab::Preview,
+            Message::Dropped(Some(dock::Place::Strip(pane))),
+        );
+        assert!(state.close_shown().instruction.is_none());
+        assert!(state.find(Tab::Preview).is_none());
+        assert!(state.is_shown(Tab::Document(id(1))));
     }
 
     #[test]

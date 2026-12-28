@@ -118,7 +118,7 @@ pub fn matcha(chord: &settings::Chord) -> Vec<keymap::Chord> {
 
 /// The editor's key overrides for `keybindings`, in the order a `Keymap` takes them.
 ///
-/// The toggles' chords and the editor defaults no longer in force are unbound, so the editor
+/// The chords of bulin's own commands and the editor defaults no longer in force are unbound, so the editor
 /// leaves those presses to bulin. The editor commands' chords are bound after them, so a chord
 /// taken from one command by another ends up on the new one.
 pub fn overrides(keybindings: &settings::Keybindings) -> Vec<(keymap::Chord, Option<Action>)> {
@@ -128,7 +128,13 @@ pub fn overrides(keybindings: &settings::Keybindings) -> Vec<(keymap::Chord, Opt
     for command in settings::Command::ALL {
         let chords = keybindings.chords(command);
         let action = match command {
-            settings::Command::ToggleInlayHints | settings::Command::ToggleWhitespace => {
+            settings::Command::ToggleInlayHints
+            | settings::Command::ToggleWhitespace
+            | settings::Command::CloseTab
+            | settings::Command::NextTab
+            | settings::Command::PreviousTab
+            | settings::Command::ShowPreview
+            | settings::Command::ShowUniforms => {
                 unbound.extend(chords);
                 continue;
             }

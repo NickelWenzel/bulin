@@ -92,6 +92,13 @@ impl Application {
         }
     }
 
+    /// Whether a menu, a modal, a question or a dialog is in front of the panes.
+    pub(super) fn is_covered(&self) -> bool {
+        self.menu.is_some()
+            || self.modal.is_some()
+            || matches!(self.busy(), Some(Busy::Prompt | Busy::Dialog))
+    }
+
     /// Whether anything has unsaved changes: the project or a document.
     pub(super) fn is_dirty(&self) -> bool {
         self.is_project_dirty() || !self.documents.unsaved().is_empty()
@@ -252,7 +259,7 @@ impl Application {
             }
             Pending::CloseTab(id) => {
                 self.documents.close(id, &mut self.analyzer);
-                Task::none()
+                self.documents.focus()
             }
             // Nothing queued after this runs.
             Pending::Quit => iced::exit(),
