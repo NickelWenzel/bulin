@@ -564,7 +564,8 @@ impl Application {
         task
     }
 
-    /// Shows `definition` in the document or the folder file it is in.
+    /// Shows `definition` in the document or the file it is in. In a project only bulin's own
+    /// packages have files besides the open ones, which open read-only.
     pub(super) fn show(&mut self, definition: analyzer::Definition) -> Task<Message> {
         // The user turned to something else while the server looked.
         if self.is_covered() {
@@ -584,8 +585,25 @@ impl Application {
                     &self.settings,
                 )
                 .map(Message::Folder),
-            // A project has only the files the user opened.
-            (analyzer::Definition::File(..), Mode::Project(_)) => Task::none(),
+            (analyzer::Definition::File(path, span), Mode::Project(_)) => {
+                let package =
+                    core::program::uniforms_package(self.uniforms.time(), self.uniforms.uniforms());
+                let file = core::folder::generated(&package)
+                    .into_iter()
+                    .find(|(file, _)| *file == path);
+                let Some((_, text)) = file else {
+                    self.notice = Some(format!("Could not open {path}: it isn't open any more."));
+                    return Task::none();
+                };
+                self.documents.show_generated(
+                    path,
+                    &text,
+                    &span,
+                    &mut self.analyzer,
+                    &self.settings,
+                );
+                self.documents.focus()
+            }
         }
     }
 
@@ -790,8 +808,10 @@ impl Application {
                     .wait("This folder has no main file. Set one in the explorer.".to_owned()),
             },
         }
-        self.analyzer
-            .set_uniforms(&core::program::uniforms_package(time, uniforms));
+        let package = core::program::uniforms_package(time, uniforms);
+        self.analyzer.set_uniforms(&package);
+        self.documents
+            .regenerated(&core::folder::generated(&package), &mut self.analyzer);
     }
 
     /// Makes `project`, saved in `file` when it is, what the editor works on.

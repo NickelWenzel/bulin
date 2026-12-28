@@ -358,11 +358,14 @@ impl Analyzer {
 /// `import` in a `.wgsl` file as an error. A folder file keeps its path, and only the user's shaders
 /// are analyzed: `.bulin/uniforms/package.wesl` is already open as the uniforms package.
 ///
+/// A file bulin only shows in a project is part of the workspace already.
+///
 /// `copy` counts the project documents of the same name from 1. A folder file has one URI only.
 fn document_uri(root: &Uri, location: &Location, copy: usize) -> Option<Uri> {
     let name = match location {
         Location::Untitled => UNTITLED,
         Location::File(file) => file.file_name().unwrap_or(UNTITLED),
+        Location::Generated(_) => return None,
         Location::Folder(path) => {
             return (copy == 1 && is_shader(path) && !path.as_str().starts_with(".bulin/"))
                 .then(|| uri(root, path.as_str()));

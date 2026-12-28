@@ -561,7 +561,12 @@ impl State {
     pub fn view<'a>(&'a self, documents: &'a documents::State) -> Element<'a, Message> {
         let open = match documents.active().map(|(_, document)| document.location()) {
             Some(document::Location::Folder(path)) => Some(path),
-            Some(document::Location::Untitled | document::Location::File(_)) | None => None,
+            Some(
+                document::Location::Untitled
+                | document::Location::File(_)
+                | document::Location::Generated(_),
+            )
+            | None => None,
         };
         self.explorer
             .view(self.name(), open, self.settings.main.as_ref())

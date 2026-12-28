@@ -1790,6 +1790,42 @@ fn a_definition_waits_for_its_file_to_be_read() {
 }
 
 #[test]
+fn a_project_shows_what_bulin_generates_read_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = Driver::new();
+    let (main, _) = driver.app.documents.active().unwrap();
+    let uniforms = ".bulin/uniforms/package.wesl";
+
+    show(&mut driver, uniforms, "", "");
+    let before = driver.content();
+    driver.update(Message::Uniforms(uniforms::Message::AddTime));
+    assert_ne!(driver.content(), before, "it follows the uniforms");
+    assert!(!driver.document().is_dirty());
+
+    show(
+        &mut driver,
+        ".bulin/bulin/package.wesl",
+        core::program::BULIN_PACKAGE_SOURCE,
+        "Pixel",
+    );
+    assert_eq!(tabs(&driver).len(), 2, "one temporary tab");
+    assert_eq!(driver.document().selected(), "Pixel");
+    driver.type_text("x");
+    driver.update(Message::Save);
+    driver.update(Message::Menu(menu::Message::SaveFileAs));
+    assert_eq!(driver.content(), core::program::BULIN_PACKAGE_SOURCE);
+    assert!(!driver.app.documents.is_busy(), "no dialog opened");
+    assert!(!driver.app.is_dirty());
+    let (generated, _) = driver.app.documents.active().unwrap();
+    set_main(&mut driver, generated);
+    assert!(driver.app.documents.is_main(main));
+
+    // The untouched shader still gives way to the first file.
+    let file = open_file(&mut driver, &dir, "a.wesl", OTHER);
+    assert!(driver.app.documents.is_main(file));
+}
+
+#[test]
 fn a_definition_found_behind_a_question_shows_nothing() {
     let dir = folder();
     let mut driver = Driver::new();

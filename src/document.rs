@@ -84,6 +84,8 @@ pub enum Location {
     File(file::Name),
     /// A file of the open folder.
     Folder(Path),
+    /// A file bulin generates, shown in a project, which has no folder to hold it.
+    Generated(Path),
 }
 
 #[derive(Debug, Clone)]
@@ -128,6 +130,7 @@ impl State {
                 Some(shorten(path.as_str())),
                 path.as_str().starts_with(".bulin/"),
             ),
+            Location::Generated(path) => (Some(shorten(path.as_str())), true),
         };
         let widget = widget::Id::unique();
         let mut editor = wgsl_editor(text, settings).id(widget.clone());
@@ -164,7 +167,7 @@ impl State {
                 });
             }
             Location::File(file) => Some(file.clone()),
-            Location::Untitled => None,
+            Location::Untitled | Location::Generated(_) => None,
         };
         self.is_saving = true;
 
@@ -174,9 +177,9 @@ impl State {
         ))
     }
 
-    /// Saves the document where the user says, unless a save runs.
+    /// Saves the document where the user says, unless a save runs or it is read-only.
     pub fn save_as(&mut self) -> Task<Message> {
-        if self.is_saving {
+        if self.is_saving || self.read_only {
             return Task::none();
         }
         self.is_saving = true;
@@ -286,7 +289,9 @@ impl State {
                         analyzer.saved(&mut self.editor, &self.location, &location);
                         self.label = match &location {
                             Location::File(path) => path.as_str().map(shorten),
-                            Location::Untitled | Location::Folder(_) => None,
+                            Location::Untitled | Location::Folder(_) | Location::Generated(_) => {
+                                None
+                            }
                         };
                         self.location = location;
                         // What was typed while the dialog was open isn't saved.
@@ -335,6 +340,11 @@ impl State {
         self.editor.take_dirty();
         self.base = Some(text);
         self.check_dirty();
+    }
+
+    /// Whether this is a file bulin generates, shown in a project.
+    pub fn is_generated(&self) -> bool {
+        matches!(self.location, Location::Generated(_))
     }
 
     /// Takes in that nothing stores the text any more, so it is unsaved from now on.
@@ -450,7 +460,7 @@ impl State {
         match &self.location {
             Location::Untitled => None,
             Location::File(file) => file.file_name(),
-            Location::Folder(path) => Some(path.name()),
+            Location::Folder(path) | Location::Generated(path) => Some(path.name()),
         }
         .unwrap_or(self.label())
     }
@@ -460,7 +470,7 @@ impl State {
         let path = match &self.location {
             Location::Untitled => None,
             Location::File(file) => file.as_str(),
-            Location::Folder(path) => Some(path.as_str()),
+            Location::Folder(path) | Location::Generated(path) => Some(path.as_str()),
         }?;
         let directory = path
             .strip_suffix(self.name())?
@@ -560,7 +570,7 @@ impl State {
     /// reach the preview when they are saved.
     fn changed(&self, action: Action<Instruction, Message>) -> Action<Instruction, Message> {
         match self.location {
-            Location::Folder(_) => action,
+            Location::Folder(_) | Location::Generated(_) => action,
             Location::Untitled | Location::File(_) => action.with_instruction(Instruction::Changed),
         }
     }

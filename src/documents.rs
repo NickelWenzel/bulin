@@ -10,7 +10,7 @@ use matcha_iced::lsp::client;
 use matcha_iced::lsp::update::jump;
 
 use crate::action::Action;
-use crate::analyzer::Analyzer;
+use crate::analyzer::{Analyzer, Span};
 use crate::core::{self, folder::Path};
 use crate::document::{self, Location};
 use crate::file;
@@ -70,8 +70,15 @@ impl State {
                 .iter_mut()
                 .find(|(_, document)| match (document.location(), &location) {
                     (Location::File(open), Location::File(file)) => open.is_same_file(file),
-                    (Location::Folder(open), Location::Folder(path)) => open == path,
-                    (Location::Untitled | Location::File(_) | Location::Folder(_), _) => false,
+                    (Location::Folder(open), Location::Folder(path))
+                    | (Location::Generated(open), Location::Generated(path)) => open == path,
+                    (
+                        Location::Untitled
+                        | Location::File(_)
+                        | Location::Folder(_)
+                        | Location::Generated(_),
+                        _,
+                    ) => false,
                 });
         if let Some((id, document)) = open {
             if !document.is_dirty() && document.content() != text {
@@ -138,9 +145,9 @@ impl State {
     }
 
     /// Makes `id` the project's shader. The former one is no longer part of the project, so what
-    /// only the project held is unsaved now.
+    /// only the project held is unsaved now. A file bulin generates can't be the shader.
     pub fn set_main(&mut self, id: Id, analyzer: &mut Analyzer) {
-        if !self.open.contains_key(&id) || self.main == Some(id) {
+        if self.open.get(&id).is_none_or(document::State::is_generated) || self.main == Some(id) {
             return;
         }
         let Some(former) = self.main.replace(id) else {
@@ -302,11 +309,50 @@ impl State {
         }
     }
 
-    /// The project's shader while it is the only document and nobody wrote it yet.
+    /// Shows `span` of the file `path` that bulin generates for a project, holding `text`.
+    pub fn show_generated(
+        &mut self,
+        path: Path,
+        text: &str,
+        span: &Span,
+        analyzer: &mut Analyzer,
+        settings: &core::Settings,
+    ) {
+        let id = self.open_temporarily(Location::Generated(path), text, analyzer, settings);
+        if let Some(document) = self.open.get_mut(&id) {
+            document.select(span, analyzer);
+        }
+    }
+
+    /// Has the open files bulin generates for a project hold what `files` say.
+    pub fn regenerated(&mut self, files: &[(Path, String)], analyzer: &mut Analyzer) {
+        for document in self.open.values_mut() {
+            let Location::Generated(path) = document.location() else {
+                continue;
+            };
+            let text = files.iter().find(|(file, _)| file == path);
+            if let Some((_, text)) = text
+                && document.content() != *text
+            {
+                document.reported(Some(text));
+                document.reload(analyzer);
+            }
+        }
+    }
+
+    /// How many documents are open that bulin doesn't generate.
+    pub fn shaders(&self) -> usize {
+        self.open
+            .values()
+            .filter(|document| !document.is_generated())
+            .count()
+    }
+
+    /// The project's shader while it is the only one and nobody wrote it yet.
     fn untouched(&self) -> Option<Id> {
         let main = self.main?;
         let document = self.open.get(&main)?;
-        (self.open.len() == 1
+        (self.shaders() == 1
             && matches!(document.location(), Location::Untitled)
             && document.content() == core::program::DEFAULT_SOURCE)
             .then_some(main)
