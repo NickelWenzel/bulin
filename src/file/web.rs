@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use iced::Subscription;
 use iced::futures::{future, stream};
+use serde::{Deserialize, Serialize};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::BeforeUnloadEvent;
@@ -13,7 +14,8 @@ use crate::folder;
 
 /// A file the user opened or saved: a project in the browser's library, or a file uploaded or
 /// downloaded under its name.
-#[derive(Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "lowercase")]
 pub enum Name {
     Library { id: library::Id, name: String },
     Upload(String),
@@ -43,6 +45,16 @@ impl Name {
 
     pub fn file_name(&self) -> Option<&str> {
         Some(self.name())
+    }
+
+    /// The name, for the user.
+    pub fn label(&self) -> String {
+        self.name().to_owned()
+    }
+
+    /// Whether the file can be read again without asking the user, which an upload can't.
+    pub fn is_lasting(&self) -> bool {
+        self.library_id().is_some()
     }
 
     /// Whether `other` names the same file. Uploads of the same name may be different files.

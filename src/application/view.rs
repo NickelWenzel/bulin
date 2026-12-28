@@ -122,6 +122,7 @@ impl Application {
             !covered,
             &self.mode,
             &self.documents,
+            &self.recent,
             &self.settings,
         );
         // Equal-width parts keep the title centered whatever the menus measure, and a long one off

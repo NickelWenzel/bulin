@@ -27,6 +27,7 @@ use crate::layout;
 use crate::menu;
 use crate::project;
 use crate::prompt::{Answer, Prompt};
+use crate::recent;
 use crate::settings;
 use crate::titlebar;
 
@@ -2587,6 +2588,7 @@ fn offered(driver: &Driver) -> Vec<String> {
                 title,
                 &driver.app.mode,
                 &driver.app.documents,
+                &driver.app.recent,
                 &driver.app.settings,
             )
         })
@@ -2697,6 +2699,7 @@ fn the_menus_offer_every_action_of_a_project_and_of_a_folder() {
         "CloseTab",
         "OpenFolder",
         "OpenProject",
+        "Show(Recent)",
         "CloseFolder",
     ];
     assert_eq!(offered(&driver), [&folder[..], &edit, &view].concat());
@@ -3151,4 +3154,105 @@ fn the_window_bar_asks_about_unsaved_work_before_closing() {
 
     assert!(!driver.exits());
     assert!(driver.app.prompt.is_some());
+}
+
+/// The labels of the recent places, the latest first.
+fn recent(driver: &Driver) -> Vec<String> {
+    driver
+        .app
+        .recent
+        .places()
+        .iter()
+        .map(recent::Place::label)
+        .collect()
+}
+
+/// Opens the recent place `index` from the File menu, handing over what is read for it.
+fn open_recent(driver: &mut Driver, index: usize) {
+    let place = driver.app.recent.places()[index].clone();
+    driver.update(Message::Menu(menu::Message::OpenRecent(place)));
+    for message in driver.outputs() {
+        if matches!(message, Message::Opener(_)) {
+            driver.update(message);
+        }
+    }
+}
+
+#[test]
+fn opened_folders_and_saved_projects_open_again_from_the_menu() {
+    let dir = folder();
+    let project = dir.path().join("sky.bulin");
+    fs::write(&project, Project::untitled().to_json()).unwrap();
+    let mut driver = Driver::new();
+    assert!(!offered(&driver).contains(&"Show(Recent)".to_owned()));
+
+    driver.enter(&dir);
+    driver.update(Message::Opener(folder::opener::Message::ProjectPicked(Ok(
+        (
+            file::Name::from(project.to_str().unwrap()),
+            Arc::new(Project::untitled().to_json()),
+        ),
+    ))));
+    driver.pump();
+    assert!(!driver.is_folder());
+    let root = dir.path().display().to_string();
+    let project = project.display().to_string();
+    assert_eq!(recent(&driver), [project.clone(), root.clone()]);
+    assert!(offered(&driver).contains(&"Show(Recent)".to_owned()));
+
+    open_recent(&mut driver, 1);
+    assert!(driver.app.opening_folder);
+    driver.settings(dir.path());
+    assert!(driver.is_folder());
+    assert_eq!(recent(&driver), [root, project]);
+}
+
+#[test]
+fn a_recent_place_asks_about_unsaved_changes_first() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    driver.update(Message::Menu(menu::Message::CloseFolder));
+    driver.pump();
+    assert!(!driver.is_folder());
+    driver.type_text("// ");
+
+    open_recent(&mut driver, 0);
+
+    assert!(matches!(driver.app.prompt, Some(Prompt::Unsaved { .. })));
+    assert!(!driver.is_folder());
+}
+
+#[test]
+fn a_recent_place_that_is_gone_is_forgotten() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    driver.update(Message::Menu(menu::Message::CloseFolder));
+    driver.pump();
+    dir.close().unwrap();
+
+    open_recent(&mut driver, 0);
+
+    assert!(recent(&driver).is_empty());
+    assert!(driver.app.notice.is_some());
+    assert!(!driver.is_folder());
+    assert!(driver.app.busy().is_none());
+}
+
+#[test]
+fn picking_the_open_folder_or_clearing_the_list_leaves_the_folder_open() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    let session = driver.app.sessions;
+
+    open_recent(&mut driver, 0);
+    assert_eq!(driver.app.sessions, session);
+    assert!(driver.app.busy().is_none());
+
+    driver.update(Message::Menu(menu::Message::ClearRecent));
+    assert!(recent(&driver).is_empty());
+    assert!(driver.app.recent.last().is_some());
+    assert!(driver.is_folder());
 }

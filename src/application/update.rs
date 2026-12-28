@@ -14,6 +14,12 @@ impl Application {
         self.layout.follow(self.documents.tabs());
         // The cursor moves in many ways too, and jumps show in where it ends up.
         self.documents.track();
+        let place = match &self.mode {
+            Mode::Folder(state) => Some(recent::Place::Folder(state.handle().clone())),
+            Mode::Project(state) => state.file().and_then(recent::Place::project),
+        };
+        let remember = self.recent.follow(place).map(Message::Recent);
+        let task = Task::batch([task, remember]);
         match self.documents.take_revealed() {
             Some(id) => {
                 let reveal = self.layout.show(layout::Tab::Document(id));
@@ -193,6 +199,16 @@ impl Application {
                             }
                         }
                     }
+                    Some(folder::opener::Instruction::Missing(place)) => {
+                        self.notice = Some(format!("{} doesn't exist any more.", place.label()));
+                        let forget = self.recent.change(recent::Change::Missing(place));
+                        return Task::batch([task, forget.map(Message::Recent)]);
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    Some(folder::opener::Instruction::Listed(places)) => {
+                        let list = self.recent.change(recent::Change::Listed(places));
+                        return Task::batch([task, list.map(Message::Recent)]);
+                    }
                     Some(folder::opener::Instruction::Failed(notice)) => {
                         self.notice = Some(notice);
                         None
@@ -206,6 +222,7 @@ impl Application {
                 // changed.
                 Task::batch([task, self.ask(then)])
             }
+            Message::Recent(message) => self.recent.update(message).map(Message::Recent),
             Message::Prompt(answer) => self.answer(answer),
 
             Message::DismissNotice => {
@@ -353,6 +370,18 @@ impl Application {
                             self.opener.open_folder().map(Message::Opener)
                         }
                     }
+                    menu::Message::OpenRecent(place) => {
+                        if self.refuse() || self.recent.is_current(&place) {
+                            Task::none()
+                        } else {
+                            self.notice = None;
+                            self.opener.open_recent(place).map(Message::Opener)
+                        }
+                    }
+                    menu::Message::ClearRecent => self
+                        .recent
+                        .change(recent::Change::Cleared)
+                        .map(Message::Recent),
                     // The mode can change between drawing the menu and a click on it.
                     menu::Message::NewProject => match self.mode {
                         Mode::Project(_) => self.ask(Pending::NewProject),

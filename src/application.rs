@@ -13,8 +13,8 @@ use matcha_iced::lsp;
 
 use crate::prompt::{Answer, Prompt};
 use crate::{
-    analyzer, core, document, documents, file, folder, layout, menu, project, settings, theme,
-    titlebar, uniforms, viewer,
+    analyzer, core, document, documents, file, folder, layout, menu, project, recent, settings,
+    theme, titlebar, uniforms, viewer,
 };
 use transition::Drain;
 
@@ -29,6 +29,7 @@ pub struct Application {
     titlebar: titlebar::State,
     mode: Mode,
     opener: folder::opener::Opener,
+    recent: recent::State,
     /// The question the user is answering. Nothing else that would replace work runs until they
     /// do.
     prompt: Option<Prompt>,
@@ -69,6 +70,7 @@ pub enum Message {
     Project(project::Message),
     Folder(folder::Message),
     Opener(folder::opener::Message),
+    Recent(recent::Message),
     Prompt(Answer),
     CloseModal,
     DismissNotice,
@@ -98,7 +100,7 @@ impl Application {
     pub const DRAWS_WINDOW_BAR: bool = titlebar::DRAWN;
 
     pub fn new() -> (Self, Task<Message>) {
-        match settings::storage::load() {
+        let (mut application, task) = match settings::storage::load() {
             Ok(settings) => Self::with_settings(settings.unwrap_or_default()),
             Err(error) => {
                 let (mut application, task) = Self::with_settings(core::Settings::default());
@@ -106,7 +108,15 @@ impl Application {
                 application.settings_writer = settings::Writer::with_unreadable();
                 (application, task)
             }
-        }
+        };
+
+        application.recent = recent::State::load();
+        let Some(last) = application.recent.last().cloned() else {
+            return (application, task);
+        };
+        // The untitled project shows until the last one is read.
+        let open = application.opener.open_recent(last);
+        (application, Task::batch([task, open.map(Message::Opener)]))
     }
 
     /// Starts on an untitled project with `settings` rather than the stored ones.
@@ -140,6 +150,7 @@ impl Application {
             titlebar: titlebar::State::default(),
             mode: Mode::Project(project::State::new(None, project.shader)),
             opener: folder::opener::Opener::default(),
+            recent: recent::State::default(),
             prompt: None,
             draining: None,
             sessions: 0,

@@ -2,11 +2,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use iced::Subscription;
+use serde::{Deserialize, Serialize};
 
 use super::Error;
 use crate::core::library;
 
-#[derive(Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Name(PathBuf);
 
 impl Name {
@@ -16,6 +17,16 @@ impl Name {
 
     pub fn file_name(&self) -> Option<&str> {
         self.0.file_name()?.to_str()
+    }
+
+    /// The path, for the user.
+    pub fn label(&self) -> String {
+        display(&self.0)
+    }
+
+    /// Whether the file can be read again without asking the user, which a path always can.
+    pub fn is_lasting(&self) -> bool {
+        true
     }
 
     /// Whether `other` names the same file.
@@ -34,6 +45,18 @@ impl From<&str> for Name {
     fn from(path: &str) -> Self {
         Self(PathBuf::from(path))
     }
+}
+
+/// `path` for the user, with `~` for the home directory.
+pub fn display(path: &Path) -> String {
+    let home =
+        dirs::home_dir().and_then(|home| Some(Path::new("~").join(path.strip_prefix(home).ok()?)));
+    home.as_deref().unwrap_or(path).display().to_string()
+}
+
+/// The text of the file `name`.
+pub async fn read(name: &Name) -> std::io::Result<String> {
+    tokio::fs::read_to_string(&name.0).await
 }
 
 pub async fn open_file() -> Result<(Name, Arc<String>), Error> {
@@ -91,6 +114,14 @@ pub fn warn_on_unload<Message>() -> Subscription<Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_under_the_home_directory_start_with_a_tilde() {
+        let home = dirs::home_dir().unwrap();
+
+        assert_eq!(display(&home.join("shaders")), "~/shaders");
+        assert_eq!(display(Path::new("/elsewhere")), "/elsewhere");
+    }
 
     #[test]
     fn save_project_writes_to_a_known_path() {
