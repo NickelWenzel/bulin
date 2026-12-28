@@ -2424,8 +2424,21 @@ fn shortcuts_turn_and_close_the_tabs_unless_something_covers_them() {
     let page_down = || Key::Named(key::Named::PageDown);
     let page_up = || Key::Named(key::Named::PageUp);
 
-    assert_eq!(press(&mut driver, page_down(), Modifiers::ALT), Some(first));
-    assert_eq!(press(&mut driver, page_up(), Modifiers::ALT), Some(second));
+    assert_eq!(
+        press(&mut driver, page_down(), Modifiers::CTRL),
+        Some(first)
+    );
+    assert_eq!(press(&mut driver, page_up(), Modifiers::CTRL), Some(second));
+
+    let right = Key::Named(key::Named::ArrowRight);
+    press(&mut driver, right, Modifiers::CTRL | Modifiers::ALT);
+    for tab in [first, second].map(layout::Tab::Document) {
+        assert!(driver.app.layout.is_shown(tab), "side by side");
+    }
+    let digit = |digit: &str| Key::Character(digit.into());
+    let ctrl = Modifiers::CTRL;
+    assert_eq!(press(&mut driver, digit("1"), ctrl), Some(first));
+    assert_eq!(press(&mut driver, digit("2"), ctrl), Some(second));
 
     driver.update(Message::Menu(menu::Message::Settings));
     let w = || Key::Character("w".into());
@@ -2445,6 +2458,8 @@ fn the_menus_offer_every_action_of_a_project_and_of_a_folder() {
         "ShowUniforms",
         "NextTab",
         "PreviousTab",
+        "MoveTabRight",
+        "MoveTabLeft",
         "ToggleInlayHints",
         "ToggleWhitespace",
         "Settings",

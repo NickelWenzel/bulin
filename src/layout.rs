@@ -1,7 +1,10 @@
 //! The panes of the window and the tabs in them: how they are arranged and what frames them.
 
-use iced::advanced::widget::operation::Animation;
-use iced::widget::pane_grid::{self, Configuration, Content, PaneGrid, Region, Target, TitleBar};
+use iced::advanced::widget::operate;
+use iced::advanced::widget::operation::{Animation, focusable};
+use iced::widget::pane_grid::{
+    self, Configuration, Content, Edge, PaneGrid, Region, Target, TitleBar,
+};
 use iced::widget::{self, column, container, mouse_area, row, rule, scrollable, space, text};
 use iced::{Center, Element, Fill, Font, Shrink, Task, Theme, font};
 
@@ -41,6 +44,8 @@ pub struct State {
     /// The pane documents open in: the one that last showed a document. It stays when its last tab
     /// closes, unless another pane holds documents.
     home: pane_grid::Pane,
+    /// The pane the user turned to last, whose tab the shortcuts are about.
+    focused: pane_grid::Pane,
     /// The width of the sidebar, which every folder opens with.
     sidebar: f32,
     /// The tab whose menu is open, and the pane it is in.
@@ -64,6 +69,13 @@ pub enum Tab {
     Document(documents::Id),
     Preview,
     Uniforms,
+}
+
+/// Which way a tab moves between the panes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
 }
 
 /// How a tab presents itself.
@@ -184,6 +196,7 @@ impl State {
         Self {
             panes,
             home,
+            focused: home,
             sidebar: SIDEBAR,
             menu: None,
             dragged: None,
@@ -192,13 +205,16 @@ impl State {
 
     pub fn update(&mut self, message: Message) -> Action<Instruction, Message> {
         match message {
-            Message::Pressed(pane) => match self.panes.get(pane).and_then(Group::shown) {
-                Some(Tab::Document(id)) => {
-                    self.home = pane;
-                    Action::instruction(Instruction::Used(id))
+            Message::Pressed(pane) => {
+                self.focused = pane;
+                match self.panes.get(pane).and_then(Group::shown) {
+                    Some(Tab::Document(id)) => {
+                        self.home = pane;
+                        Action::instruction(Instruction::Used(id))
+                    }
+                    Some(Tab::Preview | Tab::Uniforms) | None => Action::none(),
                 }
-                Some(Tab::Preview | Tab::Uniforms) | None => Action::none(),
-            },
+            }
             Message::Resized(pane_grid::ResizeEvent { split, ratio }) => {
                 self.panes.resize(split, ratio);
                 Action::none()
@@ -286,7 +302,7 @@ impl State {
         });
     }
 
-    /// Brings `tab` to the front of its pane. The preview or the uniforms come back next to each
+    /// Brings `tab` to the front of its pane and turns to it. The preview or the uniforms come back next to each
     /// other, or right of the documents, when they were closed.
     pub fn show(&mut self, tab: Tab) -> Task<Message> {
         if self.find(tab).is_none() {
@@ -310,6 +326,7 @@ impl State {
         let Some((pane, index)) = self.find(tab) else {
             return Task::none();
         };
+        self.focused = pane;
         if tab.is_document() {
             self.home = pane;
         }
@@ -320,18 +337,18 @@ impl State {
         reveal_part(group.strip.clone(), tab.id())
     }
 
-    /// Closes the tab that shows in the pane where the user last worked on a document.
+    /// Closes the tab that shows in the focused pane.
     pub fn close_shown(&mut self) -> Action<Instruction, Message> {
-        match self.panes.get(self.home).and_then(Group::shown) {
+        match self.panes.get(self.focused).and_then(Group::shown) {
             Some(tab) => self.close(tab),
             None => Action::none(),
         }
     }
 
-    /// Turns to the tab next to the one that shows in the pane where the user last worked on a
-    /// document: `by` tabs further, going around at the ends.
+    /// Turns to the tab `by` tabs from the one that shows in the focused pane, going around at the
+    /// ends.
     pub fn turn(&mut self, by: isize) -> Action<Instruction, Message> {
-        let next = self.panes.get(self.home).and_then(|group| {
+        let next = self.panes.get(self.focused).and_then(|group| {
             let index = group.shown.checked_add_signed(by);
             index
                 .and_then(|index| group.tabs.get(index))
@@ -348,11 +365,69 @@ impl State {
         }
     }
 
+    /// Turns to the pane with this `number`, counted from one in the order of [`State::order`].
+    pub fn focus(&mut self, number: usize) -> Action<Instruction, Message> {
+        let Some(pane) = number
+            .checked_sub(1)
+            .and_then(|index| self.order().get(index).copied())
+        else {
+            return Action::none();
+        };
+        self.turn_to(pane)
+    }
+
+    /// Moves the tab that shows in the focused pane to the next pane on `side`, in the order of
+    /// [`State::order`], or to a new one when there is none. The only tab of the outermost pane
+    /// stays, since a new pane would look the same.
+    pub fn send(&mut self, side: Side) -> Action<Instruction, Message> {
+        let Some(tab) = self.panes.get(self.focused).and_then(Group::shown) else {
+            return Action::none();
+        };
+        let order = self.order();
+        let mut following = order.iter().skip_while(|pane| **pane != self.focused);
+        let mut preceding = order.iter().rev().skip_while(|pane| **pane != self.focused);
+        let (next, edge) = match side {
+            Side::Right => (following.nth(1), Edge::Right),
+            Side::Left => (preceding.nth(1), Edge::Left),
+        };
+        match next {
+            Some(pane) => self.insert(tab, *pane, usize::MAX),
+            None => self.detach(tab, Target::Pane(self.focused, Region::Edge(edge))),
+        }
+        self.moved(tab)
+    }
+
+    /// The panes from left to right and top to bottom, those of one half of a split before those of
+    /// the other.
+    fn order(&self) -> Vec<pane_grid::Pane> {
+        let mut panes = Vec::new();
+        let mut ahead = vec![self.panes.layout()];
+        while let Some(node) = ahead.pop() {
+            match node {
+                pane_grid::Node::Split { a, b, .. } => ahead.extend([&**b, &**a]),
+                pane_grid::Node::Pane(pane) => panes.push(*pane),
+            }
+        }
+        panes
+    }
+
+    /// Turns to `pane` and the tab that shows there.
+    fn turn_to(&mut self, pane: pane_grid::Pane) -> Action<Instruction, Message> {
+        self.focused = pane;
+        match self.panes.get(pane).and_then(Group::shown) {
+            Some(tab) => self.select(tab),
+            None => Action::none(),
+        }
+    }
+
     fn select(&mut self, tab: Tab) -> Action<Instruction, Message> {
-        let action = Action::task(self.show(tab));
+        let shown = self.show(tab);
         match tab {
-            Tab::Document(id) => action.with_instruction(Instruction::Selected(id)),
-            Tab::Preview | Tab::Uniforms => action,
+            Tab::Document(id) => Action::task(shown).with_instruction(Instruction::Selected(id)),
+            // Typing would go on in the document the user turned away from.
+            Tab::Preview | Tab::Uniforms => {
+                Action::task(Task::batch([shown, operate(focusable::unfocus())]))
+            }
         }
     }
 
@@ -362,7 +437,7 @@ impl State {
             Tab::Document(id) => Action::instruction(Instruction::Close(id)),
             Tab::Preview | Tab::Uniforms => {
                 self.retain(|open| open != tab);
-                Action::none()
+                self.turn_to(self.focused)
             }
         }
     }
@@ -417,10 +492,11 @@ impl State {
     /// Takes in that the user moved `tab`, which shows where it is now.
     fn moved(&mut self, tab: Tab) -> Action<Instruction, Message> {
         self.retain(|_| true);
-        let action = Action::task(self.show(tab));
         match tab {
-            Tab::Document(id) => action.with_instruction(Instruction::Keep(id)),
-            Tab::Preview | Tab::Uniforms => action,
+            Tab::Document(id) => {
+                Action::task(self.show(tab)).with_instruction(Instruction::Keep(id))
+            }
+            Tab::Preview | Tab::Uniforms => self.select(tab),
         }
     }
 
@@ -460,6 +536,9 @@ impl State {
         for pane in empty {
             self.panes.close(pane);
         }
+        if self.panes.get(self.focused).is_none() {
+            self.focused = self.home;
+        }
     }
 
     /// The panes with their tabs, which `label` presents, above the `body` of the one that shows. A
@@ -474,7 +553,8 @@ impl State {
     ) -> Element<'a, T> {
         let panes = PaneGrid::new(&self.panes, move |pane, group, _| {
             let tabs = group.tabs.iter().enumerate().map(|(index, tab)| {
-                let face = view_tab(pane, *tab, index == group.shown, label(*tab));
+                let front = (index == group.shown).then_some(pane == self.focused);
+                let face = view_tab(pane, *tab, front, label(*tab));
                 let on_drop = self
                     .dragged
                     .map(|_| move |behind| Message::Inserted(pane, index + usize::from(behind)));
@@ -552,13 +632,15 @@ fn view_menu<'a>(tab: Tab, is_main: Option<bool>) -> Element<'a, Message> {
     column![set_main, close].width(180).padding(4).into()
 }
 
-/// The tab `tab` of `pane` in its strip.
+/// The tab `tab` of `pane` in its strip. `front` is `None` unless it shows, and then whether its
+/// pane is the focused one.
 fn view_tab(
     pane: pane_grid::Pane,
     tab: Tab,
-    is_shown: bool,
+    front: Option<bool>,
     label: Label<'_>,
 ) -> Element<'_, Message> {
+    let is_shown = front.is_some();
     let mark = label
         .is_dirty
         .then(|| text("•").size(theme::BODY).line_height(1.0));
@@ -595,14 +677,13 @@ fn view_tab(
         right: 4.0,
         ..iced::Padding::ZERO
     });
-    // The tab that shows carries on into what it shows, under a line in the accent color.
+    // The tab that shows carries on into what it shows, under a line that has the accent color in
+    // the focused pane.
     let accent = container(space()).width(Fill).height(2);
-    let accent = accent.style(move |theme: &Theme| {
-        if is_shown {
-            container::background(theme.palette().primary.base.color)
-        } else {
-            container::Style::default()
-        }
+    let accent = accent.style(move |theme: &Theme| match front {
+        Some(true) => container::background(theme.palette().primary.base.color),
+        Some(false) => theme::line(theme),
+        None => container::Style::default(),
     });
     let face = container(widget::stack![content, accent])
         .id(tab.id())
@@ -835,9 +916,97 @@ mod tests {
             Tab::Preview,
             Message::Dropped(Some(dock::Place::Strip(pane))),
         );
-        assert!(state.close_shown().instruction.is_none());
+        let action = state.close_shown();
+        assert!(
+            matches!(action.instruction, Some(Instruction::Selected(shown)) if shown == id(1)),
+            "the user goes on in the document behind it"
+        );
+
         assert!(state.find(Tab::Preview).is_none());
         assert!(state.is_shown(Tab::Document(id(1))));
+    }
+
+    /// What shows in each pane, in the order their numbers have.
+    fn shown(state: &State) -> Vec<Option<Tab>> {
+        let order = state.order();
+        order
+            .iter()
+            .map(|pane| state.panes.get(*pane).unwrap().shown())
+            .collect()
+    }
+
+    #[test]
+    fn panes_are_focused_by_their_number() {
+        let (mut state, _) = with_documents(1);
+        let document = Tab::Document(id(1));
+        assert_eq!(
+            shown(&state),
+            [Some(document), Some(Tab::Preview), Some(Tab::Uniforms)]
+        );
+
+        for (number, tab) in [(3, Tab::Uniforms), (2, Tab::Preview), (1, document)] {
+            let _ = state.focus(number);
+            assert_eq!(state.find(tab).unwrap().0, state.focused, "{number}");
+        }
+        for number in [0, 4, 9] {
+            let _ = state.focus(number);
+            assert_eq!(state.find(document).unwrap().0, state.focused, "{number}");
+        }
+
+        let _ = state.focus(2);
+        let _ = state.close_shown();
+        assert!(state.find(Tab::Preview).is_none());
+        assert_eq!(state.find(document).unwrap().0, state.focused);
+    }
+
+    #[test]
+    fn a_tab_is_sent_from_pane_to_pane() {
+        let (mut state, _) = with_documents(2);
+        let [first, second] = [Tab::Document(id(1)), Tab::Document(id(2))];
+
+        let action = state.send(Side::Right);
+        assert!(matches!(action.instruction, Some(Instruction::Keep(sent)) if sent == id(2)));
+        assert_eq!(
+            shown(&state),
+            [Some(first), Some(second), Some(Tab::Uniforms)],
+            "in front of the preview"
+        );
+        let _ = state.send(Side::Right);
+        assert_eq!(
+            shown(&state),
+            [Some(first), Some(Tab::Preview), Some(second)]
+        );
+        let _ = state.send(Side::Right);
+        assert_eq!(
+            shown(&state),
+            [
+                Some(first),
+                Some(Tab::Preview),
+                Some(Tab::Uniforms),
+                Some(second)
+            ],
+            "a new pane at the end"
+        );
+
+        let before = format!("{:?}", state.panes.layout());
+        let _ = state.send(Side::Right);
+        assert_eq!(format!("{:?}", state.panes.layout()), before);
+
+        for _ in 0..3 {
+            let _ = state.send(Side::Left);
+        }
+        assert_eq!(state.panes.len(), 3, "its pane went with it");
+        let _ = state.send(Side::Left);
+        assert_eq!(
+            shown(&state),
+            [
+                Some(second),
+                Some(first),
+                Some(Tab::Preview),
+                Some(Tab::Uniforms)
+            ],
+            "a new pane at the start"
+        );
     }
 
     #[test]

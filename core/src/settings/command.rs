@@ -13,6 +13,17 @@ pub enum Command {
     CloseTab,
     NextTab,
     PreviousTab,
+    MoveTabRight,
+    MoveTabLeft,
+    FocusPane1,
+    FocusPane2,
+    FocusPane3,
+    FocusPane4,
+    FocusPane5,
+    FocusPane6,
+    FocusPane7,
+    FocusPane8,
+    FocusPane9,
     ShowPreview,
     ShowUniforms,
     Undo,
@@ -67,12 +78,23 @@ pub const SHADOWED: [&str; 33] = [
 ];
 
 impl Command {
-    pub const ALL: [Command; 18] = [
+    pub const ALL: [Command; 29] = [
         Command::ToggleInlayHints,
         Command::ToggleWhitespace,
         Command::CloseTab,
         Command::NextTab,
         Command::PreviousTab,
+        Command::MoveTabRight,
+        Command::MoveTabLeft,
+        Command::FocusPane1,
+        Command::FocusPane2,
+        Command::FocusPane3,
+        Command::FocusPane4,
+        Command::FocusPane5,
+        Command::FocusPane6,
+        Command::FocusPane7,
+        Command::FocusPane8,
+        Command::FocusPane9,
         Command::ShowPreview,
         Command::ShowUniforms,
         Command::Undo,
@@ -96,6 +118,18 @@ impl Command {
             Self::CloseTab => "Close Tab",
             Self::NextTab => "Next Tab",
             Self::PreviousTab => "Previous Tab",
+            Self::MoveTabRight => "Move Tab to Next Pane",
+            Self::MoveTabLeft => "Move Tab to Previous Pane",
+            Self::FocusPane1 => "Focus Pane 1",
+            Self::FocusPane2 => "Focus Pane 2",
+            Self::FocusPane3 => "Focus Pane 3",
+            Self::FocusPane4 => "Focus Pane 4",
+            Self::FocusPane5 => "Focus Pane 5",
+            Self::FocusPane6 => "Focus Pane 6",
+            Self::FocusPane7 => "Focus Pane 7",
+            Self::FocusPane8 => "Focus Pane 8",
+            Self::FocusPane9 => "Focus Pane 9",
+
             Self::ShowPreview => "Show Preview",
             Self::ShowUniforms => "Show Uniforms",
             Self::Undo => "Undo",
@@ -115,15 +149,30 @@ impl Command {
     /// The chords the command has until the user rebinds it. The editor commands' defaults are
     /// the editor's built-in chords. Browsers keep Ctrl+W, Ctrl+Shift+W, Ctrl+Shift+I and
     /// Ctrl+I for themselves, so the toggles use Ctrl+Alt, which is no AltGr character on common
-    /// layouts, and a tab closes with Alt+W there. They also keep Ctrl+PageUp and Ctrl+PageDown.
+    /// layouts, and a tab closes with Alt+W there. They also keep Ctrl+PageUp and Ctrl+PageDown, so
+    /// Alt turns the tabs there.
     pub fn defaults(self) -> Vec<Chord> {
         let chords: &[&str] = match self {
             Self::ToggleInlayHints => &["ctrl+alt+i"],
             Self::ToggleWhitespace => &["ctrl+alt+w"],
             Self::CloseTab if cfg!(target_arch = "wasm32") => &["alt+w"],
             Self::CloseTab => &["ctrl+w"],
-            Self::NextTab => &["alt+pagedown"],
-            Self::PreviousTab => &["alt+pageup"],
+            Self::NextTab if cfg!(target_arch = "wasm32") => &["alt+pagedown"],
+            Self::NextTab => &["ctrl+pagedown"],
+            Self::PreviousTab if cfg!(target_arch = "wasm32") => &["alt+pageup"],
+            Self::PreviousTab => &["ctrl+pageup"],
+            Self::MoveTabRight => &["ctrl+alt+right"],
+            Self::MoveTabLeft => &["ctrl+alt+left"],
+            Self::FocusPane1 => &["ctrl+1"],
+            Self::FocusPane2 => &["ctrl+2"],
+            Self::FocusPane3 => &["ctrl+3"],
+            Self::FocusPane4 => &["ctrl+4"],
+            Self::FocusPane5 => &["ctrl+5"],
+            Self::FocusPane6 => &["ctrl+6"],
+            Self::FocusPane7 => &["ctrl+7"],
+            Self::FocusPane8 => &["ctrl+8"],
+            Self::FocusPane9 => &["ctrl+9"],
+
             Self::ShowPreview => &["ctrl+alt+p"],
             Self::ShowUniforms => &["ctrl+alt+u"],
             Self::Undo => &["ctrl+z"],
@@ -153,9 +202,27 @@ impl Command {
                 | Self::CloseTab
                 | Self::NextTab
                 | Self::PreviousTab
+                | Self::MoveTabRight
+                | Self::MoveTabLeft
                 | Self::ShowPreview
                 | Self::ShowUniforms
-        )
+        ) && self.pane().is_none()
+    }
+
+    /// Which pane the command focuses, counted from one.
+    pub fn pane(self) -> Option<usize> {
+        match self {
+            Self::FocusPane1 => Some(1),
+            Self::FocusPane2 => Some(2),
+            Self::FocusPane3 => Some(3),
+            Self::FocusPane4 => Some(4),
+            Self::FocusPane5 => Some(5),
+            Self::FocusPane6 => Some(6),
+            Self::FocusPane7 => Some(7),
+            Self::FocusPane8 => Some(8),
+            Self::FocusPane9 => Some(9),
+            _ => None,
+        }
     }
 }
 
