@@ -8,10 +8,14 @@ mod writer;
 pub use writer::Writer;
 
 use iced::keyboard::{self, key};
-use iced::widget::{button, checkbox, column, container, row, scrollable, slider, text};
+use iced::widget::{
+    button, checkbox, column, container, row, rule, scrollable, slider, space, text,
+};
 use iced::{Center, Element, Event, Fill, Subscription, event};
 
 use crate::action::Action;
+use crate::control::dialog::dialog;
+use crate::control::icon;
 use crate::core;
 use crate::theme;
 
@@ -135,16 +139,16 @@ impl State {
     pub fn view<'a>(&self, settings: &'a core::Settings) -> Element<'a, Message> {
         let editor = &settings.editor;
         let font_size = row![
-            text("Font size"),
+            text("Font size").width(100),
             slider(
                 core::settings::Editor::FONT_SIZES,
                 editor.font_size,
                 Message::FontSize
             )
             .on_release(Message::FontSizeReleased),
-            text(editor.font_size.to_string()),
+            text(editor.font_size.to_string()).width(24),
         ]
-        .spacing(10)
+        .spacing(8)
         .align_y(Center);
 
         let conflicts = settings.keybindings.conflicts();
@@ -158,36 +162,43 @@ impl State {
         }))
         .spacing(5);
 
-        container(
-            column![
-                checkbox(editor.inlay_hints)
-                    .label("Inlay hints")
-                    .on_toggle(Message::ToggleInlayHints),
-                checkbox(editor.render_whitespace)
-                    .label("Render whitespace")
-                    .on_toggle(Message::ToggleWhitespace),
-                checkbox(editor.find)
-                    .label("Find and replace")
-                    .on_toggle(Message::ToggleFind),
-                font_size,
-                text("Keyboard shortcuts"),
-                scrollable(shortcuts).height(300.0),
-                self.refusal
-                    .as_ref()
-                    .map(|refusal| text(refusal.to_string()).style(text::danger)),
-                container(
-                    button(text("Close"))
-                        .style(theme::primary)
-                        .on_press(Message::Close)
-                )
-                .align_right(Fill),
-            ]
-            .spacing(10),
-        )
-        .width(520.0)
-        .padding(10)
-        .style(theme::dialog)
-        .into()
+        let section = |title| text(title).size(theme::SMALL).style(theme::muted);
+        let toggle = |on, label, message| {
+            checkbox(on)
+                .label(label)
+                .text_size(theme::BODY)
+                .on_toggle(message)
+        };
+        let body = column![
+            section("Editor"),
+            toggle(
+                editor.inlay_hints,
+                "Inlay hints",
+                Message::ToggleInlayHints as fn(bool) -> _
+            ),
+            toggle(
+                editor.render_whitespace,
+                "Render whitespace",
+                Message::ToggleWhitespace
+            ),
+            toggle(editor.find, "Find and replace", Message::ToggleFind),
+            font_size,
+            rule::horizontal(1).style(rule::weak),
+            section("Keyboard shortcuts"),
+            self.refusal
+                .as_ref()
+                .map(|refusal| text(refusal.to_string()).style(text::danger)),
+            scrollable(shortcuts)
+                .spacing(8)
+                .height(iced::Shrink.max(300)),
+        ]
+        .spacing(8);
+        let close = button("Close")
+            .padding(theme::BUTTON)
+            .style(theme::primary)
+            .on_press(Message::Close);
+
+        dialog("Settings", body, space(), close).width(520).into()
     }
 
     /// The key presses while recording, seen even when a widget captures them so no other
@@ -223,16 +234,19 @@ fn shortcut<'a>(
     conflicts: &[core::settings::Conflict],
 ) -> Element<'a, Message> {
     let chords = keybindings.chords(command);
-    let shown = if recording {
-        "Press a shortcut…".to_owned()
+    let shown: Element<'a, Message> = if recording {
+        text("Press a shortcut…").into()
     } else if chords.is_empty() {
-        "unbound".to_owned()
+        text("Unbound").style(theme::muted).into()
     } else {
-        chords
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(", ")
+        row(chords.iter().map(|chord| {
+            container(text(chord.label()).size(theme::SMALL))
+                .padding([1, 6])
+                .style(theme::key)
+                .into()
+        }))
+        .spacing(4)
+        .into()
     };
 
     let markers = conflicts.iter().filter_map(|conflict| match conflict {
@@ -244,7 +258,7 @@ fn shortcut<'a>(
                 .collect::<Vec<_>>()
                 .join(", ");
             Some(
-                text!("conflicts with {others}")
+                text!("Conflicts with {others}")
                     .size(theme::SMALL)
                     .style(text::danger)
                     .into(),
@@ -253,7 +267,7 @@ fn shortcut<'a>(
         core::settings::Conflict::Shadowed {
             command: shadowing, ..
         } if *shadowing == command => Some(
-            text("hides a built-in shortcut")
+            text("Hides a built-in shortcut")
                 .size(theme::SMALL)
                 .style(text::danger)
                 .into(),
@@ -263,19 +277,27 @@ fn shortcut<'a>(
 
     row![
         column![text(command.label())].extend(markers).width(Fill),
-        button(text(shown))
-            .style(theme::secondary)
-            .on_press(Message::Record(command)),
-        button(text("Reset")).style(theme::primary).on_press_maybe(
+        icon::hint(
+            button(shown)
+                .padding([3, 8])
+                .style(theme::flat)
+                .on_press(Message::Record(command)),
+            "Press to change",
+        ),
+        icon::button(
+            icon::DISCARD,
+            "Reset to the default",
             keybindings
                 .is_overridden(command)
-                .then_some(Message::Reset(command))
+                .then_some(Message::Reset(command)),
         ),
-        button(text("Unbind"))
-            .style(theme::primary)
-            .on_press_maybe((!chords.is_empty()).then_some(Message::Unbind(command))),
+        icon::button(
+            icon::UNBIND,
+            "Unbind",
+            (!chords.is_empty()).then_some(Message::Unbind(command)),
+        ),
     ]
-    .spacing(5)
+    .spacing(4)
     .align_y(Center)
     .into()
 }

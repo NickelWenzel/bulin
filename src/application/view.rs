@@ -170,10 +170,12 @@ fn modal<'a>(
     content: impl Into<Element<'a, Message>>,
     on_blur: Option<Message>,
 ) -> Element<'a, Message> {
-    let backdrop = center(opaque(content)).style(|_theme| container::Style {
-        background: Some(color!(0x000000, 0.5).into()),
-        ..container::Style::default()
-    });
+    let backdrop = center(opaque(content))
+        .padding(16)
+        .style(|_theme| container::Style {
+            background: Some(color!(0x000000, 0.5).into()),
+            ..container::Style::default()
+        });
     match on_blur {
         Some(on_blur) => opaque(mouse_area(backdrop).on_press(on_blur)),
         None => opaque(backdrop),
