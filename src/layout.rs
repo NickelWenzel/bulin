@@ -1,12 +1,13 @@
 //! The panes of the window and the tabs in them: how they are arranged and what frames them.
 
 use iced::advanced::widget::operation::Animation;
-use iced::widget::pane_grid::{self, Configuration, Content, PaneGrid, TitleBar};
+use iced::widget::pane_grid::{self, Configuration, Content, PaneGrid, Region, Target, TitleBar};
 use iced::widget::{self, column, container, mouse_area, row, rule, scrollable, space, text};
 use iced::{Center, Element, Fill, Shrink, Task, Theme};
 
 use crate::action::Action;
 use crate::control::context::context;
+use crate::control::dock::{self, dock, grip};
 use crate::control::icon::{self, icon};
 use crate::control::item;
 use crate::control::reveal::reveal_part;
@@ -16,6 +17,9 @@ use crate::theme;
 
 /// The smallest a pane can be made, in logical pixels.
 const MIN_SIZE: f32 = 120.0;
+
+/// The width of the line between two panes, in logical pixels.
+const SPACING: f32 = 1.0;
 
 /// The height of a pane's tabs, in logical pixels.
 const STRIP: f32 = 28.0;
@@ -41,6 +45,8 @@ pub struct State {
     sidebar: f32,
     /// The tab whose menu is open, and the pane it is in.
     menu: Option<(pane_grid::Pane, Tab)>,
+    /// The tab the user drags.
+    dragged: Option<Tab>,
 }
 
 /// The tabs of a pane.
@@ -83,6 +89,13 @@ pub enum Message {
     SidebarResized(f32),
     Selected(Tab),
     Closed(Tab),
+    /// The user started to drag this tab.
+    Grabbed(Tab),
+    /// The user dropped the dragged tab, or gave up.
+    Dropped(Option<dock::Place>),
+    /// The user dropped the dragged tab between the tabs of this pane, before the one with this
+    /// index.
+    Inserted(pane_grid::Pane, usize),
     /// Open the menu of this tab, or close the open one.
     Menu(Option<(pane_grid::Pane, Tab)>),
     SetMain(documents::Id),
@@ -166,6 +179,7 @@ impl State {
             home,
             sidebar: SIDEBAR,
             menu: None,
+            dragged: None,
         }
     }
 
@@ -207,6 +221,33 @@ impl State {
                         Action::none()
                     }
                 }
+            }
+            Message::Grabbed(tab) => {
+                self.dragged = Some(tab);
+                Action::none()
+            }
+            Message::Dropped(place) => {
+                let Some(tab) = self.dragged.take() else {
+                    return Action::none();
+                };
+                match place {
+                    Some(
+                        dock::Place::Strip(pane)
+                        | dock::Place::Panes(Target::Pane(pane, Region::Center)),
+                    ) => {
+                        self.insert(tab, pane, usize::MAX);
+                    }
+                    Some(dock::Place::Panes(target)) => self.detach(tab, target),
+                    None => return Action::none(),
+                }
+                self.moved(tab)
+            }
+            Message::Inserted(pane, index) => {
+                let Some(tab) = self.dragged.take() else {
+                    return Action::none();
+                };
+                self.insert(tab, pane, index);
+                self.moved(tab)
             }
             Message::Menu(menu) => {
                 self.menu = menu;
@@ -280,6 +321,63 @@ impl State {
         reveal_part(group.strip.clone(), tab.id())
     }
 
+    /// Moves `tab` between the tabs of `pane`, before the one with this `index` or behind them all.
+    fn insert(&mut self, tab: Tab, pane: pane_grid::Pane, index: usize) {
+        let Some((from, before)) = self.find(tab) else {
+            return;
+        };
+        if let Some(group) = self.panes.get_mut(from) {
+            group.retain(|open| open != tab);
+        }
+        if let Some(group) = self.panes.get_mut(pane) {
+            // Taking the tab out moved those behind it.
+            let index = if from == pane && before < index {
+                index - 1
+            } else {
+                index
+            };
+            group.tabs.insert(index.min(group.tabs.len()), tab);
+        }
+    }
+
+    /// Moves `tab` to a pane of its own at `target`.
+    fn detach(&mut self, tab: Tab, target: Target) {
+        let Some((from, _)) = self.find(tab) else {
+            return;
+        };
+        let is_alone = self
+            .panes
+            .get(from)
+            .is_some_and(|group| group.tabs.len() == 1);
+        let pane = if is_alone {
+            // Next to itself it is where it was.
+            if matches!(target, Target::Pane(pane, _) if pane == from) {
+                return;
+            }
+            from
+        } else {
+            if let Some(group) = self.panes.get_mut(from) {
+                group.retain(|open| open != tab);
+            }
+            let group = Group::new(Some(tab));
+            match self.panes.split(pane_grid::Axis::Vertical, from, group) {
+                Some((pane, _)) => pane,
+                None => return,
+            }
+        };
+        self.panes.drop(pane, target);
+    }
+
+    /// Takes in that the user moved `tab`, which shows where it is now.
+    fn moved(&mut self, tab: Tab) -> Action<Instruction, Message> {
+        self.retain(|_| true);
+        let action = Action::task(self.show(tab));
+        match tab {
+            Tab::Document(id) => action.with_instruction(Instruction::Selected(id)),
+            Tab::Preview | Tab::Uniforms => action,
+        }
+    }
+
     /// Whether `tab` shows in some pane.
     pub fn is_shown(&self, tab: Tab) -> bool {
         self.panes
@@ -318,7 +416,8 @@ impl State {
         }
     }
 
-    /// The panes with their tabs, which `label` presents, above the `body` of the one that shows.
+    /// The panes with their tabs, which `label` presents, above the `body` of the one that shows. A
+    /// tab can be dragged to another place.
     /// The pane documents open in shows `empty` while it has no tab.
     pub fn view<'a, T: Clone + 'a>(
         &'a self,
@@ -326,10 +425,14 @@ impl State {
         body: impl Fn(Tab) -> Element<'a, T>,
         empty: impl Fn() -> Element<'a, T>,
         on_message: fn(Message) -> T,
-    ) -> PaneGrid<'a, T> {
-        pane_grid::PaneGrid::new(&self.panes, move |pane, group, _| {
+    ) -> Element<'a, T> {
+        let panes = PaneGrid::new(&self.panes, move |pane, group, _| {
             let tabs = group.tabs.iter().enumerate().map(|(index, tab)| {
-                view_tab(pane, *tab, index == group.shown, label(*tab)).map(on_message)
+                let face = view_tab(pane, *tab, index == group.shown, label(*tab));
+                let on_drop = self
+                    .dragged
+                    .map(|_| move |behind| Message::Inserted(pane, index + usize::from(behind)));
+                Element::from(grip(face, Message::Grabbed(*tab), on_drop)).map(on_message)
             });
             let strip = scrollable(row(tabs))
                 .id(group.strip.clone())
@@ -356,11 +459,20 @@ impl State {
                 .title_bar(TitleBar::new(strip).style(theme::panel))
                 .style(theme::surface)
         })
-        .spacing(1)
+        .spacing(SPACING)
         .min_size(MIN_SIZE)
         .on_click(move |pane| on_message(Message::Pressed(pane)))
         .on_drag(move |event| on_message(Message::Dragged(event)))
-        .on_resize(LEEWAY, move |event| on_message(Message::Resized(event)))
+        .on_resize(LEEWAY, move |event| on_message(Message::Resized(event)));
+
+        let regions = |size| {
+            let regions = self.panes.layout().pane_regions(SPACING, MIN_SIZE, size);
+            regions.into_iter().collect()
+        };
+        let on_drop = self
+            .dragged
+            .map(|_| move |place| on_message(Message::Dropped(place)));
+        dock(panes, regions, STRIP, on_drop).into()
     }
 
     /// `sidebar` next to `panes`, sending `on_message` when the user drags the line between them.
@@ -599,5 +711,162 @@ mod tests {
 
         let action = state.update(Message::Selected(Tab::Preview));
         assert!(action.instruction.is_none());
+    }
+
+    /// The indexes of the documents in the pane of document 1, in the order of their tabs.
+    fn order(state: &State) -> Vec<documents::Id> {
+        let (pane, _) = state.find(Tab::Document(id(1))).unwrap();
+        state
+            .panes
+            .get(pane)
+            .unwrap()
+            .tabs
+            .iter()
+            .map(|tab| match tab {
+                Tab::Document(id) => *id,
+                other => panic!("{other:?} among the documents"),
+            })
+            .collect()
+    }
+
+    fn drag(state: &mut State, tab: Tab, drop: Message) -> Action<Instruction, Message> {
+        let _ = state.update(Message::Grabbed(tab));
+        state.update(drop)
+    }
+
+    #[test]
+    fn a_tab_moves_along_its_strip() {
+        for (from, to, order_after) in [
+            (1, 0, [1, 2, 3]),
+            (1, 1, [1, 2, 3]),
+            (1, 2, [2, 1, 3]),
+            (1, 3, [2, 3, 1]),
+            (3, 0, [3, 1, 2]),
+            (3, 2, [1, 2, 3]),
+            (2, 3, [1, 3, 2]),
+        ] {
+            let (mut state, _) = with_documents(3);
+            let tab = Tab::Document(id(from));
+            let (pane, _) = state.find(tab).unwrap();
+            let _ = drag(&mut state, tab, Message::Inserted(pane, to));
+
+            assert_eq!(order(&state), order_after.map(id), "{from} before {to}");
+            assert!(state.is_shown(tab), "{from} before {to}");
+        }
+    }
+
+    #[test]
+    fn a_tab_moves_to_another_pane() {
+        let (mut state, _) = with_documents(2);
+        let (preview, _) = state.find(Tab::Preview).unwrap();
+        let tab = Tab::Document(id(1));
+        let place = dock::Place::Panes(Target::Pane(preview, Region::Center));
+
+        let action = drag(&mut state, tab, Message::Dropped(Some(place)));
+
+        assert!(matches!(action.instruction, Some(Instruction::Selected(used)) if used == id(1)));
+        assert_eq!(state.find(tab), Some((preview, 1)));
+        assert!(state.is_shown(tab));
+        assert!(
+            state.is_shown(Tab::Document(id(2))),
+            "its neighbor shows now"
+        );
+        assert_eq!(state.panes.len(), 3);
+
+        state.follow(&[id(1), id(2), id(3)]);
+        let (pane, _) = state.find(Tab::Document(id(3))).unwrap();
+        assert_eq!(pane, preview, "documents open where one was used last");
+    }
+
+    #[test]
+    fn a_pane_closes_when_its_last_tab_moves_away() {
+        let (mut state, _) = with_documents(1);
+        let (pane, _) = state.find(Tab::Document(id(1))).unwrap();
+        for tab in [Tab::Preview, Tab::Uniforms] {
+            let _ = drag(
+                &mut state,
+                tab,
+                Message::Dropped(Some(dock::Place::Strip(pane))),
+            );
+        }
+        assert_eq!(state.panes.len(), 1);
+
+        let _ = state.show(Tab::Document(id(1)));
+        assert!(state.is_shown(Tab::Document(id(1))));
+    }
+
+    #[test]
+    fn a_tab_at_the_side_of_a_pane_splits_it() {
+        for (edge, is_first) in [
+            (pane_grid::Edge::Left, true),
+            (pane_grid::Edge::Top, true),
+            (pane_grid::Edge::Right, false),
+            (pane_grid::Edge::Bottom, false),
+        ] {
+            let (mut state, _) = with_documents(2);
+            let (pane, _) = state.find(Tab::Document(id(1))).unwrap();
+            let target = Target::Pane(pane, Region::Edge(edge));
+            let place = dock::Place::Panes(target);
+            let _ = drag(
+                &mut state,
+                Tab::Document(id(1)),
+                Message::Dropped(Some(place)),
+            );
+
+            assert_eq!(state.panes.len(), 4, "{edge:?}");
+            let size = iced::Size::new(1000.0, 800.0);
+            let regions = state.panes.layout().pane_regions(SPACING, MIN_SIZE, size);
+            let place = |number| {
+                let region = regions[&state.find(Tab::Document(id(number))).unwrap().0];
+                region.x + region.y
+            };
+            assert_eq!(place(1) < place(2), is_first, "{edge:?}");
+        }
+    }
+
+    #[test]
+    fn the_only_tab_of_a_pane_stays_when_dropped_beside_itself() {
+        let (mut state, _) = with_documents(1);
+        let (pane, _) = state.find(Tab::Preview).unwrap();
+        let before = format!("{:?}", state.panes.layout());
+        let target = Target::Pane(pane, Region::Edge(pane_grid::Edge::Left));
+        let place = dock::Place::Panes(target);
+        let _ = drag(&mut state, Tab::Preview, Message::Dropped(Some(place)));
+
+        assert_eq!(format!("{:?}", state.panes.layout()), before);
+    }
+
+    #[test]
+    fn a_tab_at_the_edge_of_the_window_takes_a_side() {
+        let (mut state, _) = with_documents(2);
+        let place = dock::Place::Panes(Target::Edge(pane_grid::Edge::Left));
+        for tab in [Tab::Document(id(1)), Tab::Preview] {
+            let _ = drag(&mut state, tab, Message::Dropped(Some(place)));
+        }
+
+        let size = iced::Size::new(1000.0, 800.0);
+        let regions = state.panes.layout().pane_regions(SPACING, MIN_SIZE, size);
+        let preview = regions[&state.find(Tab::Preview).unwrap().0];
+        assert_eq!((preview.x, preview.height), (0.0, 800.0));
+        assert_eq!(state.panes.len(), 4);
+    }
+
+    #[test]
+    fn a_drag_that_is_given_up_moves_nothing() {
+        let (mut state, _) = with_documents(2);
+        let before = tabs(&state);
+        let _ = drag(&mut state, Tab::Preview, Message::Dropped(None));
+        assert_eq!(tabs(&state), before);
+        assert!(state.dragged.is_none());
+    }
+
+    #[test]
+    fn a_document_closed_while_it_is_dragged_stays_closed() {
+        let (mut state, _) = with_documents(2);
+        let (preview, _) = state.find(Tab::Preview).unwrap();
+        let _ = state.update(Message::Grabbed(Tab::Document(id(1))));
+        state.follow(&[id(2)]);
+        let _ = state.update(Message::Dropped(Some(dock::Place::Strip(preview))));
+        assert!(state.find(Tab::Document(id(1))).is_none());
     }
 }
