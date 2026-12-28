@@ -10,13 +10,19 @@ use crate::core::settings::chord;
 /// The chord a press of `key` makes, or `None` for a lone modifier or a key no shortcut uses.
 ///
 /// Native reports a character without Shift and the web with it, so a letter is read through
-/// its Latin form and a shifted symbol through its physical key on a US layout.
+/// its Latin form and a shifted symbol through its physical key on a US layout. `-` is read as
+/// typed, since layouts have it on different keys and its shifted character is `_` on most.
 pub fn chord(key: &Key, physical: key::Physical, modifiers: Modifiers) -> Option<settings::Chord> {
     let key = match key {
         Key::Character(_) => {
             let c = match key.to_latin(physical) {
                 Some(c) if c.is_ascii_alphabetic() => c,
-                latin => unshifted(physical).or(latin)?,
+                latin => match (unshifted(physical), latin) {
+                    (Some(digit), _) if digit.is_ascii_digit() => digit,
+                    (_, Some('-' | '_')) => '-',
+                    (Some(symbol), _) => symbol,
+                    (None, latin) => latin?,
+                },
             };
             chord::Key::Character(c.to_ascii_lowercase().to_string())
         }
@@ -326,6 +332,37 @@ mod tests {
         );
 
         assert_eq!(pressed, Some("ctrl+shift+\\".parse().unwrap()));
+    }
+
+    #[test]
+    fn minus_is_read_where_the_layout_has_it() {
+        // A German keyboard has it on the key that types `/` on a US one. Native reports `-` with
+        // Shift held, the web `_`.
+        for (typed, modifiers, expected) in [
+            ("-", Modifiers::CTRL | Modifiers::ALT, "ctrl+alt+-"),
+            ("-", Modifiers::CTRL | Modifiers::SHIFT, "ctrl+shift+-"),
+            ("_", Modifiers::CTRL | Modifiers::SHIFT, "ctrl+shift+-"),
+        ] {
+            let pressed = chord(
+                &Key::Character(typed.into()),
+                key::Physical::Code(key::Code::Slash),
+                modifiers,
+            );
+
+            assert_eq!(pressed, Some(expected.parse().unwrap()), "{typed}");
+        }
+    }
+
+    #[test]
+    fn a_digit_key_is_its_digit_whatever_it_types() {
+        // A French keyboard types `-` on it.
+        let pressed = chord(
+            &Key::Character("-".into()),
+            key::Physical::Code(key::Code::Digit6),
+            Modifiers::CTRL,
+        );
+
+        assert_eq!(pressed, Some("ctrl+6".parse().unwrap()));
     }
 
     #[test]
