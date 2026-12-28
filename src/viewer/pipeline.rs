@@ -246,8 +246,10 @@ impl Pipeline {
             let mut needs_draw = false;
 
             if compiled.wgsl == self.compiled.wgsl {
-                // The shader showing, with new values at most.
+                // The shader showing, with new values at most. The first one, which the pipeline
+                // starts with, isn't drawn yet.
                 self.pending = None;
+                needs_draw = self.generation == 0;
                 if compiled.uniforms != self.compiled.uniforms
                     && let Some(uniforms) = &self.uniforms
                     && uniforms.uniforms.size() == compiled.uniforms.len() as u64
@@ -318,8 +320,9 @@ impl Pipeline {
         }
     }
 
-    pub fn is_validating(&self) -> bool {
-        self.pending.is_some()
+    /// Whether a change isn't showing yet: its shader awaits validation, or its frame the GPU.
+    pub fn is_waiting(&self) -> bool {
+        self.pending.is_some() || self.in_flight.is_some()
     }
 
     fn validate_pending(&mut self) -> Validation {

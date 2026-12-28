@@ -20,9 +20,9 @@ pub struct State {
     /// Whether the last loaded program has the layout of `compiled`, so its values can be shown
     /// with it even when it doesn't compile.
     layout_matches: bool,
-    // Set on every change and cleared by the pipeline once no edited shader
-    // awaits validation, keeping frames coming until its result is applied
-    validating: Arc<AtomicBool>,
+    // Set on every change and cleared by the pipeline once it shows the last
+    // one, keeping frames coming until then
+    waiting: Arc<AtomicBool>,
     /// Why the last loaded program doesn't run, in one line, until one does.
     error: Option<String>,
 }
@@ -42,7 +42,7 @@ impl State {
             layout_matches: package == program.uniforms_package(),
             compiled: Arc::new(compiled),
             package,
-            validating: Arc::new(AtomicBool::new(true)),
+            waiting: Arc::new(AtomicBool::new(true)),
             error,
         }
     }
@@ -61,7 +61,7 @@ impl State {
                 self.package = package;
                 self.layout_matches = true;
                 self.error = None;
-                self.validating.store(true, Ordering::Relaxed);
+                self.waiting.store(true, Ordering::Relaxed);
             }
             Err(error) => {
                 tracing::debug!("the shader doesn't compile: {error}");
@@ -90,7 +90,7 @@ impl State {
             wgsl: Arc::clone(&self.compiled.wgsl),
             uniforms,
         });
-        self.validating.store(true, Ordering::Relaxed);
+        self.waiting.store(true, Ordering::Relaxed);
     }
 
     /// Why the shader doesn't run, in one line.
@@ -114,7 +114,7 @@ impl<Message> shader::Program<Message> for State {
         _bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Option<shader::Action<Message>> {
-        self.validating
+        self.waiting
             .load(Ordering::Relaxed)
             .then(shader::Action::request_redraw)
     }
@@ -127,7 +127,7 @@ impl<Message> shader::Program<Message> for State {
     ) -> Self::Primitive {
         Primitive {
             compiled: self.compiled.clone(),
-            validating: self.validating.clone(),
+            waiting: self.waiting.clone(),
         }
     }
 }
@@ -135,7 +135,7 @@ impl<Message> shader::Program<Message> for State {
 #[derive(Debug)]
 pub struct Primitive {
     compiled: Arc<Compiled>,
-    validating: Arc<AtomicBool>,
+    waiting: Arc<AtomicBool>,
 }
 
 /// What the GPU needs from a program, computed once per change instead of every frame.
@@ -225,8 +225,7 @@ impl shader::Primitive for Primitive {
         _viewport: &Viewport,
     ) {
         pipeline.prepare(device, queue, self.compiled.clone());
-        self.validating
-            .store(pipeline.is_validating(), Ordering::Relaxed);
+        self.waiting.store(pipeline.is_waiting(), Ordering::Relaxed);
     }
 
     fn draw(&self, pipeline: &Self::Pipeline, render_pass: &mut wgpu::RenderPass<'_>) -> bool {
