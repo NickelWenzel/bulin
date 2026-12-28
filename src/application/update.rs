@@ -14,19 +14,27 @@ impl Application {
         self.layout.follow(self.documents.tabs());
         // The cursor moves in many ways too, and jumps show in where it ends up.
         self.documents.track();
-        let place = match &self.mode {
-            Mode::Folder(state) => Some(recent::Place::Folder(state.handle().clone())),
-            Mode::Project(state) => state.file().and_then(recent::Place::project),
+        let reveal = match self.documents.take_revealed() {
+            Some(id) => self.layout.show(layout::Tab::Document(id)),
+            None => Task::none(),
         };
-        let remember = self.recent.follow(place).map(Message::Recent);
-        let task = Task::batch([task, remember]);
-        match self.documents.take_revealed() {
-            Some(id) => {
-                let reveal = self.layout.show(layout::Tab::Document(id));
-                Task::batch([task, reveal.map(Message::Layout)])
-            }
-            None => task,
-        }
+
+        let read = self.read_tabs();
+        let place = self.place();
+        let is_open = match &self.mode {
+            Mode::Folder(state) => state.is_scanned(),
+            Mode::Project(_) => true,
+        };
+        // Until its tabs are back, they are remembered as they were.
+        let arrangement = (place.is_some() && is_open && self.restoring.is_none())
+            .then(|| self.layout.arrangement(|id| self.documents.tab(id)));
+        let remember = self.recent.follow(place, arrangement);
+        Task::batch([
+            task,
+            reveal.map(Message::Layout),
+            read,
+            remember.map(Message::Recent),
+        ])
     }
 
     /// Has the documents follow what the user did to the tabs.
@@ -223,6 +231,7 @@ impl Application {
                 Task::batch([task, self.ask(then)])
             }
             Message::Recent(message) => self.recent.update(message).map(Message::Recent),
+            Message::TabsRead(place, files) => self.restore_tabs(&place, files),
             Message::Prompt(answer) => self.answer(answer),
 
             Message::DismissNotice => {
@@ -484,6 +493,7 @@ impl Application {
                 self.uniforms = uniforms::State::new(settings.uniforms.clone(), settings.clock);
                 let (state, task) = folder::State::new(handle, self.sessions, settings, locked);
                 self.mode = Mode::Folder(Box::new(state));
+                self.expect_tabs();
                 self.program_changed();
                 Task::batch([events, task.map(Message::Folder)])
             }
@@ -863,6 +873,7 @@ impl Application {
             .open_project(&project.shader, &mut self.analyzer, &self.settings);
         self.uniforms = uniforms::State::new(project.uniforms, project.clock);
         self.mode = Mode::Project(project::State::new(file, project.shader));
+        self.restoring = None;
         self.program_changed();
     }
 }

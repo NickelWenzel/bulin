@@ -1,13 +1,17 @@
-//! The folders and projects the user opened last, and the one to open again on the next start.
+//! The folders and projects the user opened last with their tabs, and the one to open again on the
+//! next start.
 
 mod storage;
 
 use std::mem;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
-use iced::Task;
+use iced::{Subscription, Task, time};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::layout::arrangement::Arrangement;
 use crate::{file, folder};
 
 /// The format version this build writes and reads.
@@ -15,6 +19,10 @@ const VERSION: u32 = 1;
 
 /// How many folders are remembered, and how many projects.
 const LIMIT: usize = 10;
+
+/// How long a change to the tabs may wait to be stored, so dragging a pane doesn't write on every
+/// move.
+const DELAY: Duration = Duration::from_secs(1);
 
 /// A folder or a project that can be opened again.
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -30,10 +38,14 @@ pub struct State {
     list: List,
     /// What is open now.
     current: Option<Place>,
+    /// Its tabs, once they are known.
+    arrangement: Option<Arrangement>,
     /// What isn't stored yet, in order.
     changes: Vec<Change>,
     /// What the write in progress stores.
     saving: Vec<Change>,
+    /// Whether changes to the tabs wait to be stored.
+    is_waiting: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -42,11 +54,21 @@ pub struct List {
     open: Option<Place>,
     /// The latest first.
     places: Vec<Place>,
+    /// The tabs these places had.
+    arrangements: Vec<Arranged>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Arranged {
+    place: Place,
+    arrangement: Arrangement,
 }
 
 #[derive(Debug, Clone)]
 pub enum Change {
     Opened(Place),
+    /// Its tabs are these now.
+    Arranged(Arranged),
     /// The user closed what was open.
     Closed,
     /// It doesn't exist any more.
@@ -61,6 +83,8 @@ pub enum Change {
 pub enum Message {
     /// The list as it is stored now, or `None` when there was none to change.
     Saved(Result<Option<List>, Error>),
+    /// The tabs changed a while ago.
+    Due,
 }
 
 /// Why the places couldn't be read or stored.
@@ -80,6 +104,8 @@ struct Stored {
     open: Value,
     #[serde(default)]
     places: Vec<Value>,
+    #[serde(default)]
+    arrangements: Vec<Value>,
 }
 
 impl Place {
@@ -128,6 +154,13 @@ impl State {
         &self.list.places
     }
 
+    /// The tabs `place` had when it was last open.
+    pub fn arrangement(&self, place: &Place) -> Option<&Arrangement> {
+        let arranged = &self.list.arrangements;
+        let arranged = arranged.iter().find(|other| other.place.is_same(place))?;
+        Some(&arranged.arrangement)
+    }
+
     /// Whether `place` is open now.
     pub fn is_current(&self, place: &Place) -> bool {
         self.current
@@ -135,18 +168,44 @@ impl State {
             .is_some_and(|current| current.is_same(place))
     }
 
-    /// Takes in that `place` is open now, or nothing that can be opened again.
-    pub fn follow(&mut self, place: Option<Place>) -> Task<Message> {
+    /// Takes in that `place` is open now, or nothing that can be opened again, and that it has the
+    /// tabs of `arrangement`, unless they aren't known yet.
+    pub fn follow(
+        &mut self,
+        place: Option<Place>,
+        arrangement: Option<Arrangement>,
+    ) -> Task<Message> {
         let is_same = match (&self.current, &place) {
             (Some(current), Some(place)) => current.is_same(place),
             (None, None) => true,
             (Some(_), None) | (None, Some(_)) => false,
         };
-        if is_same {
-            return Task::none();
+        let task = if is_same {
+            Task::none()
+        } else {
+            self.current = place.clone();
+            self.arrangement = None;
+            self.change(place.map_or(Change::Closed, Change::Opened))
+        };
+
+        if let Some(place) = &self.current
+            && let Some(arrangement) = arrangement
+            && self.arrangement.as_ref() != Some(&arrangement)
+        {
+            self.arrangement = Some(arrangement.clone());
+            // Only the latest tabs matter.
+            self.changes.retain(
+                |change| !matches!(change, Change::Arranged(other) if other.place.is_same(place)),
+            );
+            let change = Change::Arranged(Arranged {
+                place: place.clone(),
+                arrangement,
+            });
+            self.list.apply(change.clone());
+            self.changes.push(change);
+            self.is_waiting = true;
         }
-        self.current = place.clone();
-        self.change(place.map_or(Change::Closed, Change::Opened))
+        task
     }
 
     /// Makes `change` and stores it.
@@ -166,6 +225,18 @@ impl State {
                         self.list.apply(change.clone());
                     }
                 }
+                let is_urgent = |change: &Change| !matches!(change, Change::Arranged(_));
+                if self.changes.iter().any(is_urgent) {
+                    self.save()
+                } else {
+                    Task::none()
+                }
+            }
+            Message::Due => {
+                // Otherwise the next one stores them.
+                if self.saving.is_empty() {
+                    self.is_waiting = false;
+                }
                 self.save()
             }
             Message::Saved(Err(error)) => {
@@ -179,32 +250,35 @@ impl State {
         }
     }
 
-    /// Stores the changes, one write at a time. They are made to the list as it is stored by then,
-    /// since another window may have changed it.
+    /// Has the tabs stored a while after they changed.
+    pub fn subscription(&self) -> Subscription<Message> {
+        if self.is_waiting {
+            time::every(DELAY).map(|_| Message::Due)
+        } else {
+            Subscription::none()
+        }
+    }
+
+    /// Stores what isn't stored yet before the app closes, which nothing started now outlives.
+    pub fn finish(&mut self) {
+        let mut changes = mem::take(&mut self.saving);
+        changes.append(&mut self.changes);
+        self.is_waiting = false;
+        if !changes.is_empty()
+            && let Err(error) = store(changes)
+        {
+            tracing::warn!("{error}");
+        }
+    }
+
+    /// Stores the changes, one write at a time.
     fn save(&mut self) -> Task<Message> {
         if !self.saving.is_empty() || self.changes.is_empty() {
             return Task::none();
         }
         self.saving = mem::take(&mut self.changes);
         let changes = self.saving.clone();
-        Task::perform(
-            async move {
-                let list = match read() {
-                    Ok(list) => list,
-                    // Nothing in it can be used, so it starts over.
-                    Err(Error::Invalid(_)) => Some(List::default()),
-                    Err(error @ Error::Storage(_)) => return Err(error),
-                };
-                let is_stored = list.is_some();
-                let mut list = list.unwrap_or_default();
-                for change in changes {
-                    list.apply(change);
-                }
-                storage::save(list.to_json()).await?;
-                Ok(is_stored.then_some(list))
-            },
-            Message::Saved,
-        )
+        Task::perform(async move { store(changes) }, Message::Saved)
     }
 }
 
@@ -227,6 +301,11 @@ impl List {
                     *count <= LIMIT
                 });
             }
+            Change::Arranged(arranged) => {
+                self.arrangements
+                    .retain(|other| !other.place.is_same(&arranged.place));
+                self.arrangements.push(arranged);
+            }
             Change::Closed => self.open = None,
             Change::Missing(place) => {
                 self.places.retain(|other| !other.is_same(&place));
@@ -240,16 +319,23 @@ impl List {
             }
             Change::Cleared => self.places.clear(),
         }
+        let known: Vec<_> = self.places.iter().chain(&self.open).collect();
+        self.arrangements
+            .retain(|arranged| known.iter().any(|place| place.is_same(&arranged.place)));
     }
 
     fn to_json(&self) -> String {
         // A path that isn't UTF-8 has no JSON, so its folder is only remembered until the app
         // closes.
         let value = |place| serde_json::to_value(place).ok();
+        let arrangements = self.arrangements.iter();
         serde_json::to_string_pretty(&Stored {
             version: VERSION,
             open: self.open.as_ref().and_then(value).unwrap_or_default(),
             places: self.places.iter().filter_map(value).collect(),
+            arrangements: arrangements
+                .filter_map(|arranged| serde_json::to_value(arranged).ok())
+                .collect(),
         })
         .expect("invariant: JSON values serialize")
     }
@@ -267,8 +353,34 @@ impl List {
                 .into_iter()
                 .filter_map(|place| serde_json::from_value(place).ok())
                 .collect(),
+            arrangements: stored
+                .arrangements
+                .into_iter()
+                .filter_map(|arranged| serde_json::from_value(arranged).ok())
+                .collect(),
         })
     }
+}
+
+/// Makes `changes` to the list as it is stored by now, since another window may have changed it.
+/// Returns it, or `None` when none was stored.
+fn store(changes: Vec<Change>) -> Result<Option<List>, Error> {
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+
+    let list = match read() {
+        Ok(list) => list,
+        // Nothing in it can be used, so it starts over.
+        Err(Error::Invalid(_)) => Some(List::default()),
+        Err(error @ Error::Storage(_)) => return Err(error),
+    };
+    let is_stored = list.is_some();
+    let mut list = list.unwrap_or_default();
+    for change in changes {
+        list.apply(change);
+    }
+    storage::save(&list.to_json())?;
+    Ok(is_stored.then_some(list))
 }
 
 /// The stored list, or `None` when nothing is stored.
@@ -382,35 +494,82 @@ mod tests {
     fn a_place_is_stored_once_however_often_it_is_followed() {
         let mut state = State::default();
 
-        assert_eq!(state.follow(None).units(), 0);
-        assert_eq!(state.follow(Some(folder("/a"))).units(), 1);
-        assert_eq!(state.follow(Some(folder("/a"))).units(), 0);
+        assert_eq!(state.follow(None, None).units(), 0);
+        assert_eq!(state.follow(Some(folder("/a")), None).units(), 1);
+        assert_eq!(state.follow(Some(folder("/a")), None).units(), 0);
         assert_eq!(state.changes.len(), 0);
     }
 
     #[test]
     fn changes_during_a_write_wait_for_it_and_survive_its_failure() {
         let mut state = State::default();
-        let _ = state.follow(Some(folder("/a")));
-        assert_eq!(state.follow(Some(folder("/b"))).units(), 0);
+        let _ = state.follow(Some(folder("/a")), None);
+        assert_eq!(state.follow(Some(folder("/b")), None).units(), 0);
 
         let failed = Err(Error::Storage("full".to_owned()));
         assert_eq!(state.update(Message::Saved(failed)).units(), 0);
         assert_eq!(state.changes.len(), 2);
 
-        assert_eq!(state.follow(None).units(), 1);
+        assert_eq!(state.follow(None, None).units(), 1);
         assert_eq!(state.saving.len(), 3);
     }
 
     #[test]
     fn what_another_window_stored_is_taken_in() {
         let mut state = State::default();
-        let _ = state.follow(Some(folder("/a")));
-        let _ = state.follow(Some(folder("/b")));
+        let _ = state.follow(Some(folder("/a")), None);
+        let _ = state.follow(Some(folder("/b")), None);
 
         let stored = list([folder("/other"), folder("/a")]);
         let _ = state.update(Message::Saved(Ok(Some(stored))));
 
         assert_eq!(labels(&state.list), ["/b", "/a", "/other"]);
+    }
+
+    fn arrangement(tab: &str) -> Arrangement {
+        let json = format!(
+            r#"{{"panes": {{"pane": {{"tabs": ["{tab}"], "shown": 0}}}}, "home": 0, "focused": 0}}"#
+        );
+        serde_json::from_str(&json).unwrap()
+    }
+
+    #[test]
+    fn tabs_are_remembered_for_as_long_as_their_place() {
+        let mut state = State::default();
+        let _ = state.follow(Some(folder("/a")), Some(arrangement("preview")));
+        let _ = state.follow(Some(folder("/b")), Some(arrangement("uniforms")));
+
+        let mut list = List::from_json(&state.list.to_json()).unwrap();
+        assert_eq!(list.arrangements.len(), 2);
+        list.apply(Change::Cleared);
+        assert_eq!(list.arrangements.len(), 1, "/b opens on start");
+        list.apply(Change::Closed);
+        assert!(list.arrangements.is_empty());
+
+        assert_eq!(
+            state.arrangement(&folder("/a")),
+            Some(&arrangement("preview"))
+        );
+    }
+
+    #[test]
+    fn changes_to_the_tabs_are_stored_together_after_a_while() {
+        let mut state = State::default();
+        let _ = state.follow(Some(folder("/a")), Some(arrangement("preview")));
+        for tab in ["uniforms", "preview", "uniforms"] {
+            let task = state.follow(Some(folder("/a")), Some(arrangement(tab)));
+            assert_eq!(task.units(), 0);
+        }
+        assert_eq!(state.changes.len(), 1);
+
+        assert_eq!(state.update(Message::Due).units(), 0, "a write is running");
+        assert_eq!(state.update(Message::Saved(Ok(None))).units(), 0);
+        assert!(state.is_waiting);
+        assert_eq!(state.update(Message::Due).units(), 1);
+        assert!(!state.is_waiting);
+
+        let _ = state.follow(Some(folder("/a")), Some(arrangement("preview")));
+        state.finish();
+        assert!(state.changes.is_empty() && state.saving.is_empty());
     }
 }

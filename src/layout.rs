@@ -1,5 +1,7 @@
 //! The panes of the window and the tabs in them: how they are arranged and what frames them.
 
+pub mod arrangement;
+
 use iced::advanced::widget::operate;
 use iced::advanced::widget::operation::{Animation, focusable};
 use iced::widget::pane_grid::{

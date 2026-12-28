@@ -14,7 +14,7 @@ use crate::folder;
 
 /// A file the user opened or saved: a project in the browser's library, or a file uploaded or
 /// downloaded under its name.
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Name {
     Library { id: library::Id, name: String },
@@ -95,6 +95,11 @@ impl Listener {
         }
         Self(warn)
     }
+}
+
+/// Nothing: the browser lets a page read an upload only when the user picks it.
+pub async fn read(_name: &Name) -> io::Result<String> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 pub async fn open_file() -> Result<(Name, Arc<String>), Error> {

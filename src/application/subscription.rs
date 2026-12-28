@@ -77,6 +77,7 @@ impl Application {
             self.uniforms.subscription().map(Message::Uniforms),
             folder,
             explorer,
+            self.recent.subscription().map(Message::Recent),
             unload_warning,
             escape,
             shortcuts,
