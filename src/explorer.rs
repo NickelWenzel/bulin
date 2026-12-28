@@ -346,6 +346,7 @@ impl State {
             header,
             scrollable(column(rows))
                 .id(widget::Id::new(ROWS))
+                .spacing(0)
                 .height(Fill)
         ])
         .width(WIDTH)
