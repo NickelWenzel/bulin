@@ -1,5 +1,6 @@
 //! App-agnostic widgets for editing values.
 
+pub mod context;
 pub mod outside;
 pub mod pad;
 pub mod popover;

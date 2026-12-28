@@ -574,7 +574,7 @@ impl State {
             document::Location::Untitled | document::Location::File(_) => None,
         };
         self.explorer
-            .view(open, self.settings.main.as_ref())
+            .view(self.name(), open, self.settings.main.as_ref())
             .map(Message::Explorer)
     }
 
@@ -589,7 +589,11 @@ impl State {
         } else {
             Subscription::none()
         };
-        Subscription::batch([watch, due])
+        Subscription::batch([
+            watch,
+            due,
+            self.explorer.subscription().map(Message::Explorer),
+        ])
     }
 
     /// Queues the user's save of `path` with `text`, which was `base` when last loaded or saved.
