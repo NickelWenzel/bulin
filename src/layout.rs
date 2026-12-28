@@ -368,14 +368,10 @@ impl State {
     }
 
     /// Turns to the pane with this `number`, counted from one in the order of [`State::order`].
-    pub fn focus(&mut self, number: usize) -> Action<Instruction, Message> {
-        let Some(pane) = number
-            .checked_sub(1)
-            .and_then(|index| self.order().get(index).copied())
-        else {
-            return Action::none();
-        };
-        self.turn_to(pane)
+    /// `None` when there are fewer.
+    pub fn focus(&mut self, number: usize) -> Option<Action<Instruction, Message>> {
+        let pane = *self.order().get(number.checked_sub(1)?)?;
+        Some(self.turn_to(pane))
     }
 
     /// Moves the tab that shows in the focused pane to the next pane on `side`, in the order of

@@ -3775,3 +3775,46 @@ fn the_tab_becomes_the_main_shader_by_keys() {
     driver.explore(explorer::Message::Open(path("wesl.toml")));
     assert!(!can_set(&driver), "not a shader");
 }
+
+#[test]
+fn the_explorer_takes_the_keys_by_shortcut() {
+    // What the arrow keys and Enter reach, as no widget takes them.
+    let walk = |driver: &mut Driver, named: key::Named| {
+        let messages = press(
+            driver,
+            Key::Named(named),
+            Modifiers::empty(),
+            event::Status::Ignored,
+        );
+        for message in messages {
+            driver.update(message);
+        }
+    };
+    let dir = folder();
+    let mut driver = Driver::new();
+    type_keys(&mut driver, "ctrl+e");
+    driver.enter(&dir);
+    list_root(&mut driver, &dir);
+
+    for (keys, opened) in [("ctrl+e", "other.wesl"), ("ctrl+0", "wesl.toml")] {
+        type_keys(&mut driver, keys);
+        // It starts on the open file, whose next one opens.
+        walk(&mut driver, key::Named::ArrowDown);
+        walk(&mut driver, key::Named::Enter);
+        assert!(is_at(&driver, opened), "{keys}");
+    }
+
+    // A menu gives the keys back.
+    type_keys(&mut driver, "ctrl+e f10 escape");
+    assert!(state(&driver).is_explorer_focused());
+
+    // Turning to a pane takes the keys back, unless there is no such pane.
+    type_keys(&mut driver, "ctrl+0 ctrl+9");
+    walk(&mut driver, key::Named::ArrowUp);
+    walk(&mut driver, key::Named::Enter);
+    assert!(is_at(&driver, "other.wesl"));
+    walk(&mut driver, key::Named::ArrowUp);
+    type_keys(&mut driver, "ctrl+1");
+    walk(&mut driver, key::Named::Enter);
+    assert!(is_at(&driver, "other.wesl"));
+}

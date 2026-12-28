@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use iced::advanced::text::Position;
 use iced::advanced::widget::operate;
+use iced::advanced::widget::operation::focusable;
 use iced::keyboard::{self, key};
 use iced::widget::{
     self, button, column, container, mouse_area, operation, row, rule, scrollable, space, text,
@@ -256,7 +257,7 @@ impl State {
                 None => Action::none(),
             },
             Message::Blurred => {
-                self.focused = false;
+                self.blur();
                 Action::none()
             }
         }
@@ -435,6 +436,34 @@ impl State {
         } else {
             Subscription::none()
         }
+    }
+
+    /// Gives the explorer the keys, on the row of the file `open` when it shows. Otherwise the
+    /// selected entry stays, or the first one becomes it. A name being typed keeps them.
+    pub fn focus(&mut self, open: Option<&Path>) -> Task<Message> {
+        if self.editing.is_some() {
+            return Task::none();
+        }
+        self.menu = None;
+        self.focused = true;
+        let shown = self.shown(None);
+        let position = shown
+            .iter()
+            .position(|entry| Some(&entry.path) == open)
+            .or(self.position())
+            .unwrap_or(0);
+        // The editor would otherwise keep taking the keys.
+        Task::batch([operate(focusable::unfocus()), self.go(position).task])
+    }
+
+    /// Whether it has the keys.
+    pub fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    /// Takes in that the keys go to something else.
+    pub fn blur(&mut self) {
+        self.focused = false;
     }
 
     /// Makes the entry `path` the one the keys act on.
