@@ -196,9 +196,14 @@ impl State {
         self.revealed.take()
     }
 
-    /// Closes the document `id`, whatever is unsaved. The project's shader only loses its tab.
+    /// Closes the document `id`, whatever is unsaved, and turns to the one used before it. The
+    /// project's shader only loses its tab.
     pub fn close(&mut self, id: Id, analyzer: &mut Analyzer) {
+        let was_active = self.recent.last() == Some(&id);
         self.recent.retain(|open| *open != id);
+        if was_active {
+            self.revealed = self.recent.last().copied();
+        }
         self.keep(id);
         if self.main != Some(id)
             && let Some(mut document) = self.open.remove(&id)

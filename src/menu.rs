@@ -46,6 +46,9 @@ pub enum Message {
     ShowMain,
     ShowPreview,
     ShowUniforms,
+    CloseTab,
+    NextTab,
+    PreviousTab,
     Settings,
 }
 
@@ -138,6 +141,7 @@ pub fn entries(title: Title, mode: &Mode, settings: &core::Settings) -> Vec<Vec<
                     entry("Open File…", "", Message::OpenFile),
                     entry("Save File", "Ctrl+S", Message::SaveFile),
                     entry("Save File As…", "", Message::SaveFileAs),
+                    command("Close Tab", Command::CloseTab, Message::CloseTab),
                 ],
                 vec![
                     entry("New Project", "", Message::NewProject),
@@ -148,7 +152,10 @@ pub fn entries(title: Title, mode: &Mode, settings: &core::Settings) -> Vec<Vec<
                 vec![entry("Open Folder…", "", Message::OpenFolder)],
             ],
             Mode::Folder(_) => vec![
-                vec![entry("Save", "Ctrl+S", Message::SaveFile)],
+                vec![
+                    entry("Save", "Ctrl+S", Message::SaveFile),
+                    command("Close Tab", Command::CloseTab, Message::CloseTab),
+                ],
                 vec![
                     entry("Open Folder…", "", Message::OpenFolder),
                     entry("Open Project…", "", Message::OpenProject),
@@ -179,10 +186,14 @@ pub fn entries(title: Title, mode: &Mode, settings: &core::Settings) -> Vec<Vec<
             }
             .into_iter()
             .chain([
-                entry("Preview", "", Message::ShowPreview),
-                entry("Uniforms", "", Message::ShowUniforms),
+                command("Preview", Command::ShowPreview, Message::ShowPreview),
+                command("Uniforms", Command::ShowUniforms, Message::ShowUniforms),
             ])
             .collect(),
+            vec![
+                command("Next Tab", Command::NextTab, Message::NextTab),
+                command("Previous Tab", Command::PreviousTab, Message::PreviousTab),
+            ],
             vec![
                 Entry {
                     checked: settings.editor.inlay_hints,
