@@ -45,6 +45,14 @@ impl Name {
         Some(self.name())
     }
 
+    /// Whether `other` names the same file. Uploads of the same name may be different files.
+    pub fn is_same_file(&self, other: &Name) -> bool {
+        match (self.library_id(), other.library_id()) {
+            (Some(id), Some(other)) => id == other,
+            (Some(_) | None, _) => false,
+        }
+    }
+
     /// The library entry holding the project, if the library holds it.
     pub fn library_id(&self) -> Option<library::Id> {
         match self {

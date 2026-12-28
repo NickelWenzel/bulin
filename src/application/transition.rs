@@ -4,7 +4,7 @@ use iced::Task;
 
 use super::{Application, DRAINING, Message, Mode};
 use crate::prompt::Prompt;
-use crate::{core, document, file, folder, project};
+use crate::{core, documents, file, folder, project};
 
 /// What the user asked for that waits for an answer or for saves to finish.
 pub enum Pending {
@@ -12,11 +12,9 @@ pub enum Pending {
     /// A project file and its text, which parses.
     OpenProject(file::Name, Arc<String>),
     CloseFolder,
-    /// A folder file to open.
-    OpenDocument(core::folder::Path),
     NewProject,
-    OpenFile,
-    NewFile,
+    /// Close the tab of this document.
+    CloseTab(documents::Id),
     Quit,
 }
 
@@ -28,7 +26,7 @@ pub(super) struct Drain {
 
 /// Which save a [`Drain`] waits for.
 pub(super) enum Step {
-    /// The document's file, picked in a dialog.
+    /// A document outside a folder.
     File,
     /// The project.
     Project,
@@ -54,10 +52,7 @@ impl Pending {
             | Pending::OpenProject(..)
             | Pending::CloseFolder
             | Pending::Quit => true,
-            Pending::OpenDocument(_)
-            | Pending::NewProject
-            | Pending::OpenFile
-            | Pending::NewFile => false,
+            Pending::NewProject | Pending::CloseTab(_) => false,
         }
     }
 }
@@ -97,31 +92,47 @@ impl Application {
         }
     }
 
-    /// Whether anything has unsaved changes: the project or its file, or the folder's document.
+    /// Whether anything has unsaved changes: the project or a document.
     pub(super) fn is_dirty(&self) -> bool {
+        self.is_project_dirty() || !self.documents.unsaved().is_empty()
+    }
+
+    /// Whether a project is open that has unsaved changes.
+    pub(super) fn is_project_dirty(&self) -> bool {
         match &self.mode {
-            Mode::Project(state) => state.is_dirty() || self.is_file_dirty(),
-            Mode::Folder(_) => folder::unsaved(&self.documents),
+            Mode::Project(state) => state.is_dirty(),
+            Mode::Folder(_) => false,
         }
     }
 
-    /// Whether a document is a file picked in a dialog, with unsaved changes.
-    pub(super) fn is_file_dirty(&self) -> bool {
-        self.documents.iter().any(|document| {
-            matches!(document.location(), document::Location::File(_)) && document.is_dirty()
-        })
+    /// The documents whose unsaved changes `then` would lose.
+    pub(super) fn lost(&self, then: &Pending) -> Vec<documents::Id> {
+        let mut unsaved = self.documents.unsaved();
+        if let Pending::CloseTab(id) = then {
+            // The project's shader stays open without its tab.
+            unsaved.retain(|open| open == id && !self.documents.is_main(*id));
+        }
+        unsaved
     }
 
-    /// Does `then` unless the app is busy, asking first when it would replace unsaved changes.
+    /// Does `then` unless the app is busy, asking first when it would lose unsaved changes.
     pub(super) fn ask(&mut self, then: Pending) -> Task<Message> {
         if self.refuse() {
             return Task::none();
         }
-        if self.is_dirty() {
-            self.raise(Prompt::Unsaved { then });
-            return Task::none();
+        let project = (self.is_project_dirty() && !matches!(then, Pending::CloseTab(_)))
+            .then(|| "The project".to_owned());
+        let documents = self.lost(&then);
+        let documents = documents
+            .iter()
+            .filter_map(|id| self.documents.get(*id))
+            .map(|document| document.label().to_owned());
+        let names: Vec<_> = project.into_iter().chain(documents).collect();
+        if names.is_empty() {
+            return self.start(then);
         }
-        self.start(then)
+        self.raise(Prompt::Unsaved { then, names });
+        Task::none()
     }
 
     /// Shows `prompt`, and has the folder leave its document alone until the user answers. A
@@ -150,19 +161,22 @@ impl Application {
         Task::batch([leave, self.drain()])
     }
 
-    /// Saves what is unsaved from `step` on, the document's file before the project, then starts
-    /// `then`. A failed or cancelled save leaves `then` undone.
-    pub(super) fn save_from(&mut self, then: Pending, step: Step) -> Task<Message> {
-        if matches!(step, Step::File) && self.is_file_dirty() {
+    /// Saves what `then` would lose outside a folder, one document after another and then the
+    /// project, before it starts `then`. A failed or cancelled save leaves `then` undone.
+    pub(super) fn save_before(&mut self, then: Pending) -> Task<Message> {
+        if let Some(id) = self.lost(&then).first().copied() {
             self.draining = Some(Drain {
                 then,
                 step: Step::File,
             });
-            // Straight to the documents: draining would refuse its save.
-            return self.documents.save().task.map(Message::Documents);
+            // The user sees what the dialog is about, or what couldn't be saved.
+            self.documents.reveal(id);
+            // Straight to the documents: draining would refuse the save.
+            return self.documents.save(id).task.map(Message::Documents);
         }
         if let Mode::Project(state) = &mut self.mode
             && state.is_dirty()
+            && !matches!(then, Pending::CloseTab(_))
         {
             self.draining = Some(Drain {
                 then,
@@ -231,26 +245,13 @@ impl Application {
                 self.load(None, core::Project::untitled());
                 events
             }
-            Pending::OpenDocument(path) => match &mut self.mode {
-                Mode::Folder(state) => state
-                    .open(
-                        path,
-                        &mut self.documents,
-                        &mut self.analyzer,
-                        &self.settings,
-                    )
-                    .map(Message::Folder),
-                Mode::Project(_) => Task::none(),
-            },
             Pending::NewProject => {
                 self.notice = None;
                 self.load(None, core::Project::untitled());
                 Task::none()
             }
-            Pending::OpenFile => self.documents.open_file().map(Message::Documents),
-            Pending::NewFile => {
-                self.documents.new_file(&mut self.analyzer, &self.settings);
-                self.program_changed();
+            Pending::CloseTab(id) => {
+                self.documents.close(id, &mut self.analyzer);
                 Task::none()
             }
             // Nothing queued after this runs.

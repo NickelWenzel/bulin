@@ -42,6 +42,8 @@ pub enum Message {
     Replace,
     ToggleInlayHints,
     ToggleWhitespace,
+    /// Show the project's shader, whose tab may be closed.
+    ShowMain,
     ShowPreview,
     ShowUniforms,
     Settings,
@@ -171,10 +173,16 @@ pub fn entries(title: Title, mode: &Mode, settings: &core::Settings) -> Vec<Vec<
             ]
         }
         Title::View => vec![
-            vec![
+            match mode {
+                Mode::Project(_) => vec![entry("Main Shader", "", Message::ShowMain)],
+                Mode::Folder(_) => Vec::new(),
+            }
+            .into_iter()
+            .chain([
                 entry("Preview", "", Message::ShowPreview),
                 entry("Uniforms", "", Message::ShowUniforms),
-            ],
+            ])
+            .collect(),
             vec![
                 Entry {
                     checked: settings.editor.inlay_hints,

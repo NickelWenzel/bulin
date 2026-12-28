@@ -329,6 +329,19 @@ impl State {
         self.check_dirty();
     }
 
+    /// Takes in that nothing stores the text any more, so it is unsaved from now on.
+    pub fn forgotten(&mut self) {
+        self.disk = None;
+        self.keep();
+    }
+
+    /// Closes the find bar or the rename field. Their inputs have the same names in every editor,
+    /// so only one document may show them.
+    pub fn close_find(&mut self, now: Instant) {
+        // The editor would ask for focus, which goes to another document.
+        let _ = self.editor.update(Event::CloseFind, now);
+    }
+
     /// Keeps the editor's text over what storage holds, so the next save overwrites it.
     pub fn keep(&mut self) {
         self.base = self.disk.clone();
@@ -431,7 +444,28 @@ impl State {
             Location::File(file) => file.file_name(),
             Location::Folder(path) => Some(path.name()),
         }
-        .unwrap_or("New file")
+        .unwrap_or(self.label())
+    }
+
+    /// The directory the shader's file is in, when it has one.
+    pub fn directory(&self) -> Option<&str> {
+        let path = match &self.location {
+            Location::Untitled => None,
+            Location::File(file) => file.as_str(),
+            Location::Folder(path) => Some(path.as_str()),
+        }?;
+        let directory = path
+            .strip_suffix(self.name())?
+            .trim_end_matches(['/', '\\']);
+        directory
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|name| !name.is_empty())
+    }
+
+    /// Numbers this document among those without a file, so they can be told apart.
+    pub fn set_number(&mut self, number: usize) {
+        self.label = (number > 1).then(|| format!("New file {number}"));
     }
 
     /// The shader's file for a title.

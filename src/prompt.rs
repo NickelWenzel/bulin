@@ -10,8 +10,8 @@ use crate::theme;
 
 /// A question the user answers before bulin goes on.
 pub enum Prompt {
-    /// Something has unsaved changes, and `then` would replace them.
-    Unsaved { then: Pending },
+    /// `names` have unsaved changes, and `then` would lose them.
+    Unsaved { then: Pending, names: Vec<String> },
     /// The folder file `path`, open with unsaved changes, changed or was deleted on disk.
     ChangedOnDisk { path: Path, deleted: bool },
     /// Saving the folder file `path` found it changed or deleted on disk since bulin read it.
@@ -37,9 +37,17 @@ impl Prompt {
     /// what the question is about stands apart from the others.
     pub fn view(&self) -> Element<'_, Answer> {
         let (title, question, aside, answers): (_, String, Option<_>, &[_]) = match self {
-            Prompt::Unsaved { .. } => (
+            Prompt::Unsaved { names, .. } => (
                 "Unsaved changes",
-                "There are unsaved changes. Save them before going on?".to_owned(),
+                match names.as_slice() {
+                    [name] => {
+                        format!("{name} has unsaved changes. Save them before going on?")
+                    }
+                    names => format!(
+                        "There are unsaved changes in:\n\n{}\n\nSave them before going on?",
+                        listed(names)
+                    ),
+                },
                 Some(("Discard", Answer::Discard)),
                 &[("Cancel", Answer::Cancel), ("Save", Answer::Save)],
             ),
@@ -105,4 +113,15 @@ impl Prompt {
             .width(420)
             .into()
     }
+}
+
+/// `names`, one on each line, the first few when there are many.
+fn listed(names: &[String]) -> String {
+    const SHOWN: usize = 8;
+
+    let mut lines = names.iter().take(SHOWN).cloned().collect::<Vec<_>>();
+    if names.len() > SHOWN {
+        lines.push(format!("and {} more", names.len() - SHOWN));
+    }
+    lines.join("\n")
 }

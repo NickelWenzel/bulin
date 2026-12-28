@@ -7,26 +7,46 @@ use crate::control::icon::{self, icon};
 impl Application {
     pub fn view(&self) -> Element<'_, Message> {
         let label = |tab| match tab {
-            layout::Tab::Document(id) => layout::Label {
-                glyph: icon::CODE,
-                name: self.documents.get(id).map_or("", document::State::name),
-                hint: self.documents.get(id).map(document::State::label),
-                is_dirty: self.is_dirty(),
-                is_closable: false,
-            },
+            layout::Tab::Document(id) => {
+                let document = self.documents.get(id);
+                let name = document.map_or("", document::State::name);
+                let is_ambiguous = self
+                    .documents
+                    .iter()
+                    .filter(|document| document.name() == name)
+                    .count()
+                    > 1;
+                let is_main = self.documents.is_main(id);
+                layout::Label {
+                    glyph: icon::CODE,
+                    name,
+                    hint: document.map(document::State::label),
+                    place: document
+                        .and_then(document::State::directory)
+                        .filter(|_| is_ambiguous),
+                    is_dirty: self.documents.is_unsaved(id) || (is_main && self.is_project_dirty()),
+                    // One shader is the project's anyway.
+                    is_main: match self.mode {
+                        Mode::Project(_) if self.documents.iter().count() > 1 => Some(is_main),
+                        Mode::Project(_) | Mode::Folder(_) => None,
+                    },
+                }
+            }
             layout::Tab::Preview => layout::Label {
                 glyph: icon::PREVIEW,
                 name: "Preview",
                 hint: None,
+                place: None,
                 is_dirty: false,
-                is_closable: true,
+                is_main: None,
             },
             layout::Tab::Uniforms => layout::Label {
                 glyph: icon::SETTINGS,
                 name: "Uniforms",
                 hint: None,
+                place: None,
                 is_dirty: false,
-                is_closable: true,
+                is_main: None,
             },
         };
         let body = |tab| match tab {
@@ -43,7 +63,9 @@ impl Application {
         let empty = || {
             let hint = match self.mode {
                 Mode::Folder(_) => "Open a file from the explorer to edit it.",
-                Mode::Project(_) => "Open a file from the File menu to edit it.",
+                Mode::Project(_) => {
+                    "The project's shader is closed. View > Main Shader shows it again."
+                }
             };
             center(text(hint).style(theme::muted)).padding(16).into()
         };
@@ -182,6 +204,9 @@ impl Application {
             .map(|(_, document)| document.label());
         let names = folder.into_iter().chain(document).collect::<Vec<_>>();
         let mark = if self.is_dirty() { " •" } else { "" };
+        if names.is_empty() {
+            return format!("bulin{mark}");
+        }
         format!("{}{mark}", names.join(" · "))
     }
 

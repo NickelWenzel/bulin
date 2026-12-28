@@ -2,11 +2,13 @@
 
 use iced::advanced::widget::operation::Animation;
 use iced::widget::pane_grid::{self, Configuration, Content, PaneGrid, TitleBar};
-use iced::widget::{self, container, mouse_area, row, rule, scrollable, space, text};
+use iced::widget::{self, column, container, mouse_area, row, rule, scrollable, space, text};
 use iced::{Center, Element, Fill, Shrink, Task, Theme};
 
 use crate::action::Action;
+use crate::control::context::context;
 use crate::control::icon::{self, icon};
+use crate::control::item;
 use crate::control::reveal::reveal_part;
 use crate::control::split::split;
 use crate::documents;
@@ -37,6 +39,8 @@ pub struct State {
     home: pane_grid::Pane,
     /// The width of the sidebar, which every folder opens with.
     sidebar: f32,
+    /// The tab whose menu is open, and the pane it is in.
+    menu: Option<(pane_grid::Pane, Tab)>,
 }
 
 /// The tabs of a pane.
@@ -62,8 +66,11 @@ pub struct Label<'a> {
     pub name: &'a str,
     /// Where it comes from, when the name alone doesn't tell.
     pub hint: Option<&'a str>,
+    /// What sets it apart from a tab of the same name.
+    pub place: Option<&'a str>,
     pub is_dirty: bool,
-    pub is_closable: bool,
+    /// Whether it is the project's shader, or `None` when that says nothing about it.
+    pub is_main: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -76,13 +83,22 @@ pub enum Message {
     SidebarResized(f32),
     Selected(Tab),
     Closed(Tab),
+    /// Open the menu of this tab, or close the open one.
+    Menu(Option<(pane_grid::Pane, Tab)>),
+    SetMain(documents::Id),
     /// The user turned the wheel over the tabs of this pane, by this far.
     Scrolled(pane_grid::Pane, f32),
 }
 
 pub enum Instruction {
-    /// The user turned to this document.
+    /// The user turned to this document's pane.
     Used(documents::Id),
+    /// The user picked this document's tab.
+    Selected(documents::Id),
+    /// The user wants to close this document, which may have unsaved changes.
+    Close(documents::Id),
+    /// The user wants this document to be the project's shader.
+    SetMain(documents::Id),
 }
 
 impl Tab {
@@ -149,14 +165,18 @@ impl State {
             panes,
             home,
             sidebar: SIDEBAR,
+            menu: None,
         }
     }
 
     pub fn update(&mut self, message: Message) -> Action<Instruction, Message> {
         match message {
             Message::Pressed(pane) => match self.panes.get(pane).and_then(Group::shown) {
-                Some(tab) => self.used(tab),
-                None => Action::none(),
+                Some(Tab::Document(id)) => {
+                    self.home = pane;
+                    Action::instruction(Instruction::Used(id))
+                }
+                Some(Tab::Preview | Tab::Uniforms) | None => Action::none(),
             },
             Message::Resized(pane_grid::ResizeEvent { split, ratio }) => {
                 self.panes.resize(split, ratio);
@@ -172,16 +192,29 @@ impl State {
                 Action::none()
             }
             Message::Selected(tab) => {
-                let scroll = self.show(tab);
-                let used = self.used(tab);
-                Action {
-                    instruction: used.instruction,
-                    task: scroll,
+                let action = Action::task(self.show(tab));
+                match tab {
+                    Tab::Document(id) => action.with_instruction(Instruction::Selected(id)),
+                    Tab::Preview | Tab::Uniforms => action,
                 }
             }
             Message::Closed(tab) => {
-                self.retain(|open| open != tab);
+                self.menu = None;
+                match tab {
+                    Tab::Document(id) => Action::instruction(Instruction::Close(id)),
+                    Tab::Preview | Tab::Uniforms => {
+                        self.retain(|open| open != tab);
+                        Action::none()
+                    }
+                }
+            }
+            Message::Menu(menu) => {
+                self.menu = menu;
                 Action::none()
+            }
+            Message::SetMain(id) => {
+                self.menu = None;
+                Action::instruction(Instruction::SetMain(id))
             }
             Message::Scrolled(pane, distance) => match self.panes.get(pane) {
                 Some(group) => Action::task(widget::operation::scroll_by(
@@ -195,18 +228,6 @@ impl State {
                 None => Action::none(),
             },
         }
-    }
-
-    /// Takes in that the user turned to `tab`, whose pane documents open in from now on if it is
-    /// one.
-    fn used(&mut self, tab: Tab) -> Action<Instruction, Message> {
-        let Tab::Document(id) = tab else {
-            return Action::none();
-        };
-        if let Some((pane, _)) = self.find(tab) {
-            self.home = pane;
-        }
-        Action::instruction(Instruction::Used(id))
     }
 
     /// Keeps the tabs in step with the `open` documents: a new one gets a tab where documents open,
@@ -308,7 +329,7 @@ impl State {
     ) -> PaneGrid<'a, T> {
         pane_grid::PaneGrid::new(&self.panes, move |pane, group, _| {
             let tabs = group.tabs.iter().enumerate().map(|(index, tab)| {
-                view_tab(*tab, index == group.shown, label(*tab)).map(on_message)
+                view_tab(pane, *tab, index == group.shown, label(*tab)).map(on_message)
             });
             let strip = scrollable(row(tabs))
                 .id(group.strip.clone())
@@ -324,6 +345,11 @@ impl State {
                 };
                 on_message(Message::Scrolled(pane, distance))
             });
+            let menu = self
+                .menu
+                .filter(|(at, _)| *at == pane)
+                .map(|(_, tab)| view_menu(tab, label(tab).is_main).map(on_message));
+            let strip = context(strip, menu, on_message(Message::Menu(None)));
             // What the strip leaves free of the bar drags the pane.
             let strip = row![space().height(STRIP), strip];
             Content::new(group.shown().map_or_else(&empty, &body))
@@ -353,29 +379,54 @@ impl State {
     }
 }
 
-/// The tab `tab` in its strip.
-fn view_tab(tab: Tab, is_shown: bool, label: Label<'_>) -> Element<'_, Message> {
+/// What the menu of `tab` offers.
+fn view_menu<'a>(tab: Tab, is_main: Option<bool>) -> Element<'a, Message> {
+    let set_main = match (tab, is_main) {
+        (Tab::Document(id), Some(false)) => Some(item::item(
+            None,
+            "Set as Main",
+            String::new(),
+            Some(Message::SetMain(id)),
+        )),
+        (Tab::Document(_), Some(true) | None) | (Tab::Preview | Tab::Uniforms, _) => None,
+    };
+    let close = item::item(None, "Close", String::new(), Some(Message::Closed(tab)));
+    column![set_main, close].width(180).padding(4).into()
+}
+
+/// The tab `tab` of `pane` in its strip.
+fn view_tab(
+    pane: pane_grid::Pane,
+    tab: Tab,
+    is_shown: bool,
+    label: Label<'_>,
+) -> Element<'_, Message> {
     let mark = label
         .is_dirty
         .then(|| text("•").size(theme::BODY).line_height(1.0));
-    let close = label
-        .is_closable
-        .then(|| icon::button(icon::CLOSE, "Close", Some(Message::Closed(tab))));
-    let is_closable = label.is_closable;
+    let beside = |words| {
+        text(words)
+            .size(theme::SMALL)
+            .style(theme::muted)
+            .wrapping(text::Wrapping::None)
+    };
+
     let content = row![
         icon(label.glyph).size(14),
         text(label.name)
             .size(theme::SMALL)
             .wrapping(text::Wrapping::None),
+        label.place.map(beside),
+        (label.is_main == Some(true)).then(|| beside("main")),
         mark,
-        close,
+        icon::button(icon::CLOSE, "Close", Some(Message::Closed(tab))),
     ]
     .spacing(6)
     .align_y(Center)
     .height(Fill)
     .padding(iced::Padding {
         left: 10.0,
-        right: if is_closable { 4.0 } else { 10.0 },
+        right: 4.0,
         ..iced::Padding::ZERO
     });
     // The tab that shows carries on into what it shows, under a line in the accent color.
@@ -402,12 +453,10 @@ fn view_tab(tab: Tab, is_shown: bool, label: Label<'_>) -> Element<'_, Message> 
                 theme::panel(theme)
             }
         });
-    let face = mouse_area(face).on_press(Message::Selected(tab));
-    let face = if is_closable {
-        face.on_middle_press(Message::Closed(tab))
-    } else {
-        face
-    };
+    let face = mouse_area(face)
+        .on_press(Message::Selected(tab))
+        .on_middle_press(Message::Closed(tab))
+        .on_right_press(Message::Menu(Some((pane, tab))));
     let face: Element<'_, Message> = match label.hint {
         Some(hint) => icon::hint(face, hint),
         None => face.into(),
@@ -542,7 +591,7 @@ mod tests {
     fn turning_to_a_document_tells_which() {
         let (mut state, _) = with_documents(2);
         let action = state.update(Message::Selected(Tab::Document(id(1))));
-        assert!(matches!(action.instruction, Some(Instruction::Used(used)) if used == id(1)));
+        assert!(matches!(action.instruction, Some(Instruction::Selected(used)) if used == id(1)));
 
         let (pane, _) = state.find(Tab::Document(id(1))).unwrap();
         let action = state.update(Message::Pressed(pane));

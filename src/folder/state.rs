@@ -14,7 +14,7 @@ use super::queue::{Op, Queue, Write, within};
 use super::{Error, Handle, Watched, create_dir, read, remove, rename, scan_dir, stream, write};
 use crate::action::Action;
 use crate::analyzer::Analyzer;
-use crate::application::Pending;
+
 use crate::core::folder::{
     Change, DEPENDENCY_LINES, Effect, Entry, Expect, Kind, MANIFEST, Mirror, Path, SETTINGS,
     Settings, declares_dependencies, generated, is_shader, is_skipped, package_root, root_manifest,
@@ -53,9 +53,8 @@ pub struct State {
     /// The modules the last compile read, `None` when it failed before telling.
     read: Option<BTreeSet<Module>>,
     explorer: explorer::State,
-    /// The file being read to be opened, until a later open supersedes it, and whether unsaved
-    /// changes were given up for it.
-    opening: Option<(Path, bool)>,
+    /// The file being read to be opened, until a later open supersedes it.
+    opening: Option<Path>,
     /// Whether the user is answering a question, during which changes on disk leave the documents
     /// alone until [`State::release`] checks them again.
     held: bool,
@@ -193,7 +192,8 @@ impl State {
                     && let Some(main) = self.settings.main.clone()
                     && let Some(text) = self.mirror.files().get(&main).cloned()
                 {
-                    documents.open(document::Location::Folder(main), &text, analyzer, settings);
+                    let main = document::Location::Folder(main);
+                    let _ = documents.open(main, &text, analyzer, settings);
                 }
 
                 Action {
@@ -247,7 +247,9 @@ impl State {
                 let creates_manifest = path == manifest()
                     && expect == Expect::Missing
                     && text == root_manifest()
-                    && !documents.at(&path).is_some_and(document::State::is_dirty);
+                    && !documents
+                        .at(&path)
+                        .is_some_and(|(_, document)| document.is_dirty());
 
                 let instruction = match result {
                     Ok(changes) => {
@@ -344,19 +346,7 @@ impl State {
                 let reaction = match action.instruction {
                     Some(explorer::Instruction::Expand(dir)) => Action::task(self.list(Some(dir))),
                     Some(explorer::Instruction::Open(path)) => {
-                        if documents.at(&path).is_some() {
-                            Action::none()
-                        } else if unsaved(documents) {
-                            let then = Pending::OpenDocument(path);
-                            Action {
-                                instruction: self
-                                    .ask(Prompt::Unsaved { then })
-                                    .map(Instruction::Ask),
-                                task: Task::none(),
-                            }
-                        } else {
-                            Action::task(self.open(path, documents, analyzer, settings))
-                        }
+                        Action::task(self.open(path, documents, analyzer, settings))
                     }
                     Some(explorer::Instruction::SetMain(path)) => {
                         if let Err(error) = Module::of(self.root.as_ref(), &path) {
@@ -528,22 +518,17 @@ impl State {
                 Some(_) | None => Action::none(),
             },
             Message::Opened { path, result, .. } => {
-                let discarded = match &self.opening {
-                    Some((opening, discarded)) if *opening == path => *discarded,
-                    Some(_) | None => return Action::none(),
-                };
-                self.opening = None;
+                if self.opening.take_if(|opening| *opening == path).is_none() {
+                    return Action::none();
+                }
                 match result {
-                    // The window stays usable while the file is read, so the user may have typed.
-                    Ok(_) if !discarded && unsaved(documents) => {
-                        let then = Pending::OpenDocument(path);
-                        Action {
-                            instruction: self.ask(Prompt::Unsaved { then }).map(Instruction::Ask),
-                            task: Task::none(),
-                        }
-                    }
                     Ok(text) => {
-                        documents.open(document::Location::Folder(path), &text, analyzer, settings);
+                        let _ = documents.open(
+                            document::Location::Folder(path),
+                            &text,
+                            analyzer,
+                            settings,
+                        );
                         Action::none()
                     }
                     Err(error) => {
@@ -612,15 +597,20 @@ impl State {
         self.push(Op::Remove { handle, path })
     }
 
-    /// Opens the folder file `path`, reading it first unless its text is known. Unsaved changes to
-    /// the document it replaces are given up.
-    pub fn open(
+    /// Opens the folder file `path`, or turns to it when it is open, reading it first unless its text
+    /// is known.
+    fn open(
         &mut self,
         path: Path,
         documents: &mut documents::State,
         analyzer: &mut Analyzer,
         settings: &core::Settings,
     ) -> Task<Message> {
+        self.opening = None;
+        if let Some((id, _)) = documents.at(&path) {
+            documents.reveal(id);
+            return Task::none();
+        }
         // A queued write holds newer text than storage does.
         let text = self
             .queue
@@ -628,12 +618,11 @@ impl State {
             .or_else(|| self.mirror.files().get(&path).map(String::as_str))
             .map(str::to_owned);
         if let Some(text) = text {
-            self.opening = None;
-            documents.open(document::Location::Folder(path), &text, analyzer, settings);
+            let _ = documents.open(document::Location::Folder(path), &text, analyzer, settings);
             return Task::none();
         }
 
-        self.opening = Some((path.clone(), unsaved(documents)));
+        self.opening = Some(path.clone());
         let session = self.session;
         Task::perform(read(self.handle.clone(), path.clone()), move |result| {
             Message::Opened {
@@ -1063,14 +1052,6 @@ pub fn watch(session: u64, handle: &Handle) -> Subscription<(u64, Watched)> {
     })
 }
 
-/// Whether a folder file among `documents` has unsaved changes, which opening another file or
-/// leaving the folder would lose.
-pub fn unsaved(documents: &documents::State) -> bool {
-    documents.iter().any(|document| {
-        matches!(document.location(), document::Location::Folder(_)) && document.is_dirty()
-    })
-}
-
 /// What an op that succeeded tells the App: the question it raises, else whether the program may
 /// read a changed file.
 fn settled(prompt: Option<Prompt>, relevant: bool) -> Option<Instruction> {
@@ -1222,7 +1203,7 @@ mod tests {
 
         /// Saves the document, returning the text the write carries.
         fn save(&mut self) -> String {
-            let action = self.documents.save();
+            let action = save_active(self);
             let Some(document::Save { path, text, base }) = action.instruction else {
                 panic!("a folder file saves through the folder");
             };
@@ -1244,6 +1225,12 @@ mod tests {
                 result,
             })
         }
+    }
+
+    /// Asks the active document for what it saves.
+    fn save_active(open: &mut Open) -> crate::action::Action<document::Save, documents::Message> {
+        let (id, _) = open.documents.active().expect("a document is open");
+        open.documents.save(id)
     }
 
     fn main_module() -> Module {
@@ -1596,31 +1583,20 @@ mod tests {
     }
 
     #[test]
-    fn opening_while_dirty_asks() {
+    fn opening_a_file_keeps_unsaved_changes_to_another() {
         let mut open = Open::new(&[("main.wesl", "a"), ("other.wesl", "o")]);
         open.type_text("x");
 
         let instruction = open.explore(explorer::Message::Open(path("other.wesl")));
-        assert!(matches!(
-            instruction,
-            Some(Instruction::Ask(Prompt::Unsaved {
-                then: Pending::OpenDocument(file),
-            })) if file == path("other.wesl")
-        ));
-        assert_eq!(open.document().content(), "xa");
-        assert!(release(&mut open).is_none());
-
-        let _ = open.state.open(
-            path("other.wesl"),
-            &mut open.documents,
-            &mut open.analyzer,
-            &core::Settings::default(),
-        );
-        assert_eq!(open.document().content(), "o", "discarding opens it anyway");
+        assert!(instruction.is_none());
+        assert_eq!(open.document().content(), "o");
+        let (_, main) = open.documents.at(&path("main.wesl")).unwrap();
+        assert_eq!(main.content(), "xa");
+        assert!(main.is_dirty());
     }
 
     #[test]
-    fn typing_while_a_file_is_read_asks_before_it_opens() {
+    fn typing_while_a_file_is_read_is_kept() {
         let mut open = Open::new(&[("main.wesl", "a")]);
 
         let _ = open.explore(explorer::Message::Open(path("notes.md")));
@@ -1631,33 +1607,26 @@ mod tests {
             result: Ok("notes".to_owned()),
         });
 
-        assert!(matches!(
-            instruction,
-            Some(Instruction::Ask(Prompt::Unsaved { .. }))
-        ));
-        assert_eq!(open.document().content(), "xa");
-
-        let _ = release(&mut open);
-        let _ = open.state.open(
-            path("notes.md"),
-            &mut open.documents,
-            &mut open.analyzer,
-            &core::Settings::default(),
-        );
-        let _ = open.update(Message::Opened {
-            session: 1,
-            path: path("notes.md"),
-            result: Ok("notes".to_owned()),
-        });
-        assert_eq!(
-            open.document().content(),
-            "notes",
-            "discarding opens it anyway"
-        );
+        assert!(instruction.is_none());
+        assert_eq!(open.document().content(), "notes");
+        let (_, main) = open.documents.at(&path("main.wesl")).unwrap();
+        assert_eq!(main.content(), "xa");
     }
 
     #[test]
-    fn opening_a_file_replaces_the_document() {
+    fn opening_an_open_file_turns_to_it() {
+        let mut open = Open::new(&[("main.wesl", "a"), ("other.wesl", "o")]);
+        open.type_text("x");
+
+        let _ = open.explore(explorer::Message::Open(path("other.wesl")));
+        let _ = open.explore(explorer::Message::Open(path("main.wesl")));
+
+        assert_eq!(open.document().content(), "xa");
+        assert_eq!(open.documents.tabs().len(), 2);
+    }
+
+    #[test]
+    fn an_opened_file_becomes_the_active_document() {
         let mut open = Open::new(&[("main.wesl", "a"), ("other.wesl", "o")]);
 
         let _ = open.explore(explorer::Message::Open(path("other.wesl")));
@@ -1719,7 +1688,7 @@ mod tests {
         open.type_text("x");
         assert_eq!(open.document().content(), source);
         assert!(!open.document().is_dirty());
-        assert!(open.documents.save().instruction.is_none());
+        assert!(save_active(&mut open).instruction.is_none());
 
         open.open_read(uniforms.as_str(), Ok("old".to_owned()));
         open.wrote(
