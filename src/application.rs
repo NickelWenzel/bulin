@@ -72,6 +72,7 @@ pub enum Message {
     Opener(folder::opener::Message),
     Prompt(Answer),
     CloseModal,
+    DismissNotice,
     Escape,
     Menu(menu::Message),
     Settings(settings::Message),

@@ -6,12 +6,14 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use iced::widget::shader;
-use iced::widget::shader::Viewport;
+use iced::widget::shader::{self, Viewport};
+use iced::widget::{container, row, scrollable, stack, text};
 use iced::{Element, Fill, Rectangle, mouse, wgpu};
 
+use crate::control::icon::{self, icon};
 use crate::core::Program;
 use crate::core::program::Module;
+use crate::theme;
 
 pub struct State {
     compiled: Arc<Compiled>,
@@ -25,6 +27,8 @@ pub struct State {
     waiting: Arc<AtomicBool>,
     /// Why the last loaded program doesn't run, in one line, until one does.
     error: Option<String>,
+    /// Whether `error` is no fault of a shader: there is none to run yet.
+    is_waiting: bool,
 }
 
 impl State {
@@ -44,6 +48,7 @@ impl State {
             package,
             waiting: Arc::new(AtomicBool::new(true)),
             error,
+            is_waiting: false,
         }
     }
 
@@ -53,6 +58,7 @@ impl State {
     /// Returns the folder's modules the program reads, or `None` when wesl couldn't tell because
     /// it failed: then any module could be one it would read.
     pub fn load(&mut self, program: &Program) -> Option<BTreeSet<Module>> {
+        self.is_waiting = false;
         let package = program.uniforms_package();
         let (read, result) = compile(program);
         match result {
@@ -77,7 +83,14 @@ impl State {
     /// for that program too, since their layout may differ from the one showing.
     pub fn fail(&mut self, error: String) {
         self.error = Some(error);
+        self.is_waiting = false;
         self.layout_matches = false;
+    }
+
+    /// Keeps the last program showing and says why there is no program to run yet.
+    pub fn wait(&mut self, reason: String) {
+        self.fail(reason);
+        self.is_waiting = true;
     }
 
     /// Shows new uniform values with the current program, without compiling. Ignored while the
@@ -94,12 +107,36 @@ impl State {
     }
 
     /// Why the shader doesn't run, in one line.
+    #[cfg(test)]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 
+    /// The preview, below a banner saying why it doesn't follow the shader when it doesn't.
     pub fn view<Message: 'static>(&self) -> Element<'_, Message> {
-        shader(self).width(Fill).height(Fill).into()
+        let banner = self.error.as_deref().map(|error| {
+            let mark = if self.is_waiting {
+                icon(icon::INFO)
+            } else {
+                icon(icon::ERROR).style(text::danger)
+            };
+            let message = scrollable(
+                text(error)
+                    .width(Fill)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            )
+            .spacing(4)
+            .height(iced::Shrink.max(120));
+            container(
+                container(row![mark, message].spacing(8))
+                    .padding(8)
+                    .style(theme::floating),
+            )
+            .padding(8)
+        });
+        stack![shader::Shader::new(self).width(Fill).height(Fill)]
+            .push(banner)
+            .into()
     }
 }
 
@@ -319,6 +356,17 @@ mod tests {
         viewer.set_values(crate::core::program::bytes(Some(6.0), &radius(2.0)));
 
         assert_eq!(viewer.compiled.uniforms, 1.0f32.to_le_bytes());
+    }
+
+    #[test]
+    fn only_a_shader_at_fault_counts_as_broken() {
+        let mut viewer = State::new(&Program::project(READS_RADIUS, radius(1.0), None));
+
+        viewer.wait("Loading the folder…".to_owned());
+        assert!(viewer.is_waiting);
+
+        viewer.load(&Program::project("fn mainBulin(", radius(1.0), None));
+        assert!(viewer.error().is_some() && !viewer.is_waiting);
     }
 
     #[test]

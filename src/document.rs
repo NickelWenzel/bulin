@@ -422,6 +422,12 @@ impl State {
         }
     }
 
+    /// How many errors and warnings the analyzer found, while it runs.
+    pub fn problems(&self, analyzer: &Analyzer) -> Option<(usize, usize)> {
+        matches!(analyzer.status(), client::Status::Running)
+            .then_some((self.problems.errors, self.problems.warnings))
+    }
+
     pub fn view(&self) -> Element<'_, Message> {
         container(self.editor.view().map(Message::Editor))
             .padding(10)

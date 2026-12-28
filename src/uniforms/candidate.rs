@@ -1,7 +1,7 @@
 //! The row for naming and typing a new uniform.
 
-use iced::widget::{column, combo_box, row, text, text_input};
-use iced::{Element, Length};
+use iced::Element;
+use iced::widget::{button, column, combo_box, row, text, text_input};
 
 use crate::core::uniform::{Error, Type, Uniforms};
 use crate::theme;
@@ -16,6 +16,10 @@ pub struct State {
 pub enum Message {
     Selected(Type),
     NameChanged(String),
+    /// The list of types closed.
+    Closed,
+    /// Add the uniform, which the parent does.
+    Submit,
 }
 
 impl State {
@@ -40,17 +44,25 @@ impl State {
 
     /// The input row, with `check`'s complaint about the typed name below it.
     pub fn view<'a>(&'a self, check: &Result<(), Error>) -> Element<'a, Message> {
+        let valid = check.is_ok();
         let input = row![
-            text_input("Name...", &self.name)
+            text_input("Name of a new uniform", &self.name)
                 .on_input(Message::NameChanged)
-                .style(theme::input(check.is_ok() || self.name.is_empty())),
-            combo_box(
-                &self.types,
-                "Select type",
-                Some(&self.value),
-                Message::Selected,
-            ),
-        ];
+                .on_submit(Message::Submit)
+                .padding([3, 6])
+                .style(theme::input(valid || self.name.is_empty())),
+            combo_box(&self.types, "Type", Some(&self.value), Message::Selected,)
+                .width(130)
+                .padding([3, 6])
+                .on_close(Message::Closed)
+                .menu_style(theme::options)
+                .input_style(theme::input(true)),
+            button("Add")
+                .padding(theme::BUTTON)
+                .style(theme::secondary)
+                .on_press_maybe(valid.then_some(Message::Submit)),
+        ]
+        .spacing(4);
         let problem = match check {
             Err(error) if !self.name.is_empty() => Some(
                 text(error.to_string())
@@ -60,13 +72,17 @@ impl State {
             _ => None,
         };
 
-        column![input].push(problem).height(Length::Shrink).into()
+        column![input, problem].spacing(4).into()
     }
 
     pub fn update(&mut self, message: Message) {
         match message {
             Message::Selected(value) => self.value = value,
             Message::NameChanged(name) => self.name = name,
+            // iced puts the type's name back over a text that names none, but only when it can
+            // say it closed.
+            Message::Closed => {}
+            Message::Submit => {}
         }
     }
 }

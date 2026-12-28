@@ -2110,6 +2110,16 @@ fn a_toggle_in_the_menu_changes_and_saves_the_setting() {
 }
 
 #[test]
+fn a_notice_can_be_dismissed() {
+    let mut driver = Driver::new();
+    driver.app.notice = Some("Could not save".to_owned());
+
+    driver.update(Message::DismissNotice);
+
+    assert_eq!(driver.app.notice, None);
+}
+
+#[test]
 fn the_header_marks_unsaved_work() {
     let dir = tempfile::tempdir().unwrap();
     let mut driver = Driver::new();

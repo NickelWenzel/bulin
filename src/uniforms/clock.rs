@@ -1,11 +1,11 @@
 //! The controls and ticking for the built-in `time` uniform.
 
 use iced::time::Instant;
-use iced::widget::{button, row, text};
-use iced::{Element, Length, Subscription, window};
+use iced::widget::{row, text};
+use iced::{Center, Element, Fill, FillPortion, Subscription, window};
 
+use crate::control::icon;
 use crate::core::Clock;
-use crate::theme;
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -55,14 +55,23 @@ impl State {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        let (glyph, tip) = if self.clock.is_running() {
+            (icon::PAUSE, "Pause")
+        } else {
+            (icon::PLAY, "Start")
+        };
         row![
-            text("time").width(Length::Fill),
-            text!("{:.2} s", self.clock.seconds()),
-            button("R").style(theme::primary).on_press(Message::Reset),
-            button(if self.clock.is_running() { "P" } else { "S" })
-                .style(theme::primary)
-                .on_press(Message::Toggle)
+            text("time").width(FillPortion(1)),
+            row![
+                text!("{:.2} s", self.clock.seconds()).width(Fill),
+                icon::button(glyph, tip, Some(Message::Toggle)),
+                icon::button(icon::RESTART, "Reset to zero", Some(Message::Reset)),
+            ]
+            .align_y(Center)
+            .width(FillPortion(3)),
         ]
+        .spacing(8)
+        .align_y(Center)
         .into()
     }
 
