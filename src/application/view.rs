@@ -9,12 +9,25 @@ impl Application {
         let panes = self.layout.view(
             |pane| match pane {
                 layout::Pane::Editor => {
+                    let Some((id, document)) = self.documents.active() else {
+                        return layout::pane(
+                            "Editor",
+                            None,
+                            center(
+                                text("Open a file from the explorer to edit it.")
+                                    .style(theme::muted),
+                            ),
+                        );
+                    };
                     let title = format!(
                         "{}{}",
-                        self.document.label(),
+                        document.label(),
                         if self.is_dirty() { " •" } else { "" }
                     );
-                    layout::pane(title, None, self.document.view().map(Message::Document))
+                    let editor = document
+                        .view()
+                        .map(move |message| documents::Message::Document(id, message));
+                    layout::pane(title, None, editor.map(Message::Documents))
                 }
                 layout::Pane::Preview => layout::pane("Preview", None, self.viewer.view()),
                 layout::Pane::Uniforms => layout::pane(
@@ -31,7 +44,7 @@ impl Application {
         let body: Element<'_, Message> = match &self.mode {
             Mode::Project(_) => panes.into(),
             Mode::Folder(state) => {
-                let explorer = state.view(&self.document).map(Message::Folder);
+                let explorer = state.view(&self.documents).map(Message::Folder);
                 self.layout.beside(explorer, panes, Message::Layout)
             }
         };
@@ -120,15 +133,15 @@ impl Application {
         });
         let messages = column![
             notice,
-            self.document.failure().map(entry),
+            self.documents.failure().map(entry),
             folder.map(entry),
         ]
         .spacing(4)
         .width(Fill);
 
-        let analyzer = self.document.status(&self.analyzer);
-        let analyzer: Element<'_, Message> = match self.document.problems(&self.analyzer) {
-            Some((errors, warnings)) => {
+        let analyzer = self.documents.active().map(|(_, document)| {
+            let status = document.status(&self.analyzer);
+            if let Some((errors, warnings)) = document.problems(&self.analyzer) {
                 let count = |glyph, count: usize| {
                     row![icon(glyph).size(14), text(count).size(theme::SMALL)]
                         .spacing(4)
@@ -136,13 +149,14 @@ impl Application {
                 };
                 icon::hint(
                     row![count(icon::ERROR, errors), count(icon::WARNING, warnings)].spacing(8),
-                    analyzer,
+                    status,
                 )
+            } else {
+                text(status).size(theme::SMALL).into()
             }
-            None => text(analyzer).size(theme::SMALL).into(),
-        };
+        });
 
-        container(row![messages, analyzer].spacing(16).align_y(Center))
+        container(row![messages].push(analyzer).spacing(16).align_y(Center))
             .padding([4, 8])
             .style(theme::panel)
             .into()
@@ -150,12 +164,17 @@ impl Application {
 
     /// What the app works on and whether it has unsaved changes.
     pub fn title(&self) -> String {
-        let document = self.document.label();
+        let folder = match &self.mode {
+            Mode::Project(_) => None,
+            Mode::Folder(state) => Some(state.name()),
+        };
+        let document = self
+            .documents
+            .active()
+            .map(|(_, document)| document.label());
+        let names = folder.into_iter().chain(document).collect::<Vec<_>>();
         let mark = if self.is_dirty() { " •" } else { "" };
-        match &self.mode {
-            Mode::Project(_) => format!("{document}{mark}"),
-            Mode::Folder(state) => format!("{} · {document}{mark}", state.name()),
-        }
+        format!("{}{mark}", names.join(" · "))
     }
 
     /// How iced runs the app.

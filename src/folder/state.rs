@@ -1,4 +1,4 @@
-//! An open folder's cell: it keeps the document and the preview in step with the folder's files.
+//! An open folder's cell: it keeps the open documents and the preview in step with the folder's files.
 
 #[cfg(test)]
 use std::collections::BTreeMap;
@@ -22,6 +22,7 @@ use crate::core::folder::{
 };
 use crate::core::program::{self, Module, Program};
 use crate::core::{self, Clock, Uniforms};
+use crate::documents;
 use crate::prompt::Prompt;
 use crate::{document, explorer};
 
@@ -52,15 +53,12 @@ pub struct State {
     /// The modules the last compile read, `None` when it failed before telling.
     read: Option<BTreeSet<Module>>,
     explorer: explorer::State,
-    /// The file being read to become the document, until a later open supersedes it, and whether
-    /// the document's unsaved changes were given up for it.
+    /// The file being read to be opened, until a later open supersedes it, and whether unsaved
+    /// changes were given up for it.
     opening: Option<(Path, bool)>,
-    /// Whether the user is answering a question, during which changes on disk leave the document
-    /// alone until [`State::release`] checks it again.
+    /// Whether the user is answering a question, during which changes on disk leave the documents
+    /// alone until [`State::release`] checks them again.
     held: bool,
-    /// What storage last reported for a file since it became the document, `None` text meaning
-    /// the file is gone. Without a report, storage holds the document's `base`.
-    disk: Option<(Path, Option<String>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -101,7 +99,7 @@ pub enum Message {
         dir: Option<Path>,
         result: Result<Vec<Entry>, Error>,
     },
-    /// The text of the file `path`, read to open it as the document.
+    /// The text of the file `path`, read to open it.
     Opened {
         session: u64,
         path: Path,
@@ -116,7 +114,7 @@ pub enum Instruction {
     ProgramChanged,
     /// An op of the queue failed, and why, for the user. What waits for the queue mustn't run.
     Failed(String),
-    /// Ask the user before going on. The folder leaves the document alone until it is released.
+    /// Ask the user before going on. The folder leaves the documents alone until it is released.
     Ask(Prompt),
 }
 
@@ -147,7 +145,6 @@ impl State {
             explorer: explorer::State::new(),
             opening: None,
             held: false,
-            disk: None,
         };
         let generate = state.generate();
         let settings = state.persist();
@@ -158,14 +155,14 @@ impl State {
         (state, Task::batch([generate, settings, manifest, listing]))
     }
 
-    /// Applies `message`, which arrived at `now`. Opening a file replaces `document`, and changes
-    /// on disk reach it by the rules for unsaved changes, asking the user when they would lose
+    /// Applies `message`, which arrived at `now`. The explorer opens files in `documents`, and
+    /// changes on disk reach them by the rules for unsaved changes, asking the user when they would lose
     /// some. `notice` receives advice and the failures no queued op caused.
     pub fn update(
         &mut self,
         message: Message,
         now: Instant,
-        document: &mut document::State,
+        documents: &mut documents::State,
         analyzer: &mut Analyzer,
         settings: &core::Settings,
         notice: &mut Option<String>,
@@ -188,7 +185,7 @@ impl State {
                 changes
                     .iter()
                     .for_each(|change| self.explorer.changed(change));
-                let (relevant, task, prompt) = self.apply(&changes, document, analyzer, notice);
+                let (relevant, task, prompt) = self.apply(&changes, documents, analyzer, notice);
                 let first = !self.scanned;
                 self.scanned = true;
 
@@ -196,7 +193,7 @@ impl State {
                     && let Some(main) = self.settings.main.clone()
                     && let Some(text) = self.mirror.files().get(&main).cloned()
                 {
-                    self.show(document, main, &text, analyzer, settings);
+                    documents.open(document::Location::Folder(main), &text, analyzer, settings);
                 }
 
                 Action {
@@ -215,7 +212,7 @@ impl State {
                 if !self.scanned {
                     return Action::none();
                 }
-                let (relevant, task, prompt) = self.apply(&changes, document, analyzer, notice);
+                let (relevant, task, prompt) = self.apply(&changes, documents, analyzer, notice);
                 Action {
                     instruction: prompt
                         .map(Instruction::Ask)
@@ -250,7 +247,7 @@ impl State {
                 let creates_manifest = path == manifest()
                     && expect == Expect::Missing
                     && text == root_manifest()
-                    && !(is_open(document, &path) && document.is_dirty());
+                    && !documents.at(&path).is_some_and(document::State::is_dirty);
 
                 let instruction = match result {
                     Ok(changes) => {
@@ -262,16 +259,15 @@ impl State {
                                 Some(text.clone()),
                             )]);
                         }
-                        document.saved(&path, &text);
-                        if is_open(document, &path) {
-                            self.disk = Some((path.clone(), Some(text)));
+                        if let Some(document) = documents.at_mut(&path) {
+                            document.saved(&text);
                         }
                         changes
                             .iter()
                             .for_each(|change| self.explorer.changed(change));
                         if self.scanned {
                             let (relevant, follow_up, prompt) =
-                                self.apply(&changes, document, analyzer, notice);
+                                self.apply(&changes, documents, analyzer, notice);
                             task = Task::batch([task, follow_up]);
                             settled(prompt, relevant)
                         } else {
@@ -280,27 +276,27 @@ impl State {
                     }
                     // The folder has a manifest of its own.
                     Err(Error::Conflict { .. }) if creates_manifest => None,
-                    Err(Error::Conflict { disk }) if is_open(document, &path) => {
-                        let deleted = disk.is_none();
-                        self.disk = Some((path.clone(), disk));
-                        // While the user answers another question, the document stays dirty and
-                        // is checked against storage once they have.
-                        self.ask(Prompt::Conflict { path, deleted })
-                            .map(Instruction::Ask)
-                    }
-                    // Only a new file expects none, so this one was made in the meantime.
-                    Err(Error::Conflict { disk: Some(_) }) if expect == Expect::Missing => {
-                        Some(Instruction::Failed(format!("{path} already exists.")))
-                    }
                     Err(Error::Conflict { disk }) => {
-                        let what = if disk.is_none() {
-                            "was deleted"
+                        if let Some(document) = documents.at_mut(&path) {
+                            let deleted = disk.is_none();
+                            document.reported(disk.as_deref());
+                            // While the user answers another question, the document stays dirty
+                            // and is checked against storage once they have.
+                            self.ask(Prompt::Conflict { path, deleted })
+                                .map(Instruction::Ask)
+                        } else if disk.is_some() && expect == Expect::Missing {
+                            // Only a new file expects none, so this one was made in the meantime.
+                            Some(Instruction::Failed(format!("{path} already exists.")))
                         } else {
-                            "changed"
-                        };
-                        Some(Instruction::Failed(format!(
-                            "{path} {what} on disk, so it wasn't saved."
-                        )))
+                            let what = if disk.is_none() {
+                                "was deleted"
+                            } else {
+                                "changed"
+                            };
+                            Some(Instruction::Failed(format!(
+                                "{path} {what} on disk, so it wasn't saved."
+                            )))
+                        }
                     }
                     Err(error) => {
                         let is_own = creates_manifest
@@ -326,9 +322,9 @@ impl State {
                 Action { instruction, task }
             }
             Message::Read { path, result, .. } => {
-                if !is_open(document, &path) {
+                let Some(document) = documents.at_mut(&path) else {
                     return Action::none();
-                }
+                };
                 let prompt = match result {
                     Ok(text) => self.follow(&path, Some(&text), document, analyzer),
                     Err(Error::Missing) => self.follow(&path, None, document, analyzer),
@@ -348,9 +344,9 @@ impl State {
                 let reaction = match action.instruction {
                     Some(explorer::Instruction::Expand(dir)) => Action::task(self.list(Some(dir))),
                     Some(explorer::Instruction::Open(path)) => {
-                        if is_open(document, &path) {
+                        if documents.at(&path).is_some() {
                             Action::none()
-                        } else if unsaved(document) {
+                        } else if unsaved(documents) {
                             let then = Pending::OpenDocument(path);
                             Action {
                                 instruction: self
@@ -359,7 +355,7 @@ impl State {
                                 task: Task::none(),
                             }
                         } else {
-                            Action::task(self.open(path, document, analyzer, settings))
+                            Action::task(self.open(path, documents, analyzer, settings))
                         }
                     }
                     Some(explorer::Instruction::SetMain(path)) => {
@@ -434,13 +430,10 @@ impl State {
                     Ok(changes) => {
                         let mut relevant = false;
                         let mut prompt = None;
-                        // The document moves first, so the path it leaves doesn't read as its
-                        // file deleted under it.
-                        document.moved(&from, &to, analyzer);
-                        if let Some((at, _)) = &mut self.disk
-                            && let Some(moved) = moved(at, &from, &to)
-                        {
-                            *at = moved;
+                        // The documents move first, so the paths they leave don't read as their
+                        // files deleted under them.
+                        for document in documents.iter_mut() {
+                            document.moved(&from, &to, analyzer);
                         }
                         changes
                             .iter()
@@ -448,7 +441,7 @@ impl State {
                         // A directory without files reports none, so its listing tells of it.
                         tasks.push(self.list(to.parent()));
                         if self.scanned {
-                            let applied = self.apply(&changes, document, analyzer, notice);
+                            let applied = self.apply(&changes, documents, analyzer, notice);
                             relevant = applied.0;
                             tasks.push(applied.1);
                             prompt = applied.2;
@@ -482,19 +475,14 @@ impl State {
                     Ok(changes) => {
                         let mut relevant = false;
                         let mut prompt = None;
-                        // The user confirmed the delete, so the document goes with its file,
+                        // The user confirmed the delete, so the documents go with their files,
                         // unsaved changes included.
-                        if let document::Location::Folder(open) = document.location()
-                            && within(open, &path)
-                        {
-                            document.close(analyzer, settings);
-                            self.disk = None;
-                        }
+                        documents.close_within(&path, analyzer);
                         changes
                             .iter()
                             .for_each(|change| self.explorer.changed(change));
                         if self.scanned {
-                            let applied = self.apply(&changes, document, analyzer, notice);
+                            let applied = self.apply(&changes, documents, analyzer, notice);
                             relevant = applied.0;
                             tasks.push(applied.1);
                             prompt = applied.2;
@@ -547,7 +535,7 @@ impl State {
                 self.opening = None;
                 match result {
                     // The window stays usable while the file is read, so the user may have typed.
-                    Ok(_) if !discarded && unsaved(document) => {
+                    Ok(_) if !discarded && unsaved(documents) => {
                         let then = Pending::OpenDocument(path);
                         Action {
                             instruction: self.ask(Prompt::Unsaved { then }).map(Instruction::Ask),
@@ -555,7 +543,7 @@ impl State {
                         }
                     }
                     Ok(text) => {
-                        self.show(document, path, &text, analyzer, settings);
+                        documents.open(document::Location::Folder(path), &text, analyzer, settings);
                         Action::none()
                     }
                     Err(error) => {
@@ -567,11 +555,11 @@ impl State {
         }
     }
 
-    /// The explorer, marking `document`'s file and the main file.
-    pub fn view(&self, document: &document::State) -> Element<'_, Message> {
-        let open = match document.location() {
-            document::Location::Folder(path) => Some(path),
-            document::Location::Untitled | document::Location::File(_) => None,
+    /// The explorer, marking the file the user works on and the main file.
+    pub fn view<'a>(&'a self, documents: &'a documents::State) -> Element<'a, Message> {
+        let open = match documents.active().map(|(_, document)| document.location()) {
+            Some(document::Location::Folder(path)) => Some(path),
+            Some(document::Location::Untitled | document::Location::File(_)) | None => None,
         };
         self.explorer
             .view(self.name(), open, self.settings.main.as_ref())
@@ -624,12 +612,12 @@ impl State {
         self.push(Op::Remove { handle, path })
     }
 
-    /// Makes the folder file `path` the document, reading it first unless its text is known.
-    /// Unsaved changes to the document are given up.
+    /// Opens the folder file `path`, reading it first unless its text is known. Unsaved changes to
+    /// the document it replaces are given up.
     pub fn open(
         &mut self,
         path: Path,
-        document: &mut document::State,
+        documents: &mut documents::State,
         analyzer: &mut Analyzer,
         settings: &core::Settings,
     ) -> Task<Message> {
@@ -641,11 +629,11 @@ impl State {
             .map(str::to_owned);
         if let Some(text) = text {
             self.opening = None;
-            self.show(document, path, &text, analyzer, settings);
+            documents.open(document::Location::Folder(path), &text, analyzer, settings);
             return Task::none();
         }
 
-        self.opening = Some((path.clone(), unsaved(document)));
+        self.opening = Some((path.clone(), unsaved(documents)));
         let session = self.session;
         Task::perform(read(self.handle.clone(), path.clone()), move |result| {
             Message::Opened {
@@ -656,43 +644,31 @@ impl State {
         })
     }
 
-    /// Keeps changes on disk from touching the document while the user answers a question.
+    /// Keeps changes on disk from touching the documents while the user answers a question.
     pub fn hold(&mut self) {
         self.held = true;
     }
 
-    /// Lets changes on disk reach the document again once the user answered, checking it against
+    /// Lets changes on disk reach the documents again once the user answered, checking them against
     /// what storage holds now, which may raise the next question.
     pub fn release(
         &mut self,
-        document: &mut document::State,
+        documents: &mut documents::State,
         analyzer: &mut Analyzer,
     ) -> Action<Instruction, Message> {
         self.held = false;
-        let document::Location::Folder(path) = document.location().clone() else {
-            return Action::none();
-        };
-        let disk = self.on_disk(&path, document);
+        // A question holds the documents again, so the others are checked once it is answered.
+        let prompt = documents.iter_mut().find_map(|document| {
+            let document::Location::Folder(path) = document.location().clone() else {
+                return None;
+            };
+            let disk = document.disk().map(str::to_owned);
+            self.follow(&path, disk.as_deref(), document, analyzer)
+        });
         Action {
-            instruction: self
-                .follow(&path, disk.as_deref(), document, analyzer)
-                .map(Instruction::Ask),
+            instruction: prompt.map(Instruction::Ask),
             task: Task::none(),
         }
-    }
-
-    /// Replaces the document's text with what storage holds for the folder file `path` now, when
-    /// it holds anything.
-    pub fn reload(&self, path: &Path, document: &mut document::State, analyzer: &mut Analyzer) {
-        if let Some(text) = self.on_disk(path, document) {
-            document.reloaded(path, &text, analyzer);
-        }
-    }
-
-    /// Keeps the document's text over what storage holds for the folder file `path` now, so the
-    /// next save overwrites it.
-    pub fn keep(&self, path: &Path, document: &mut document::State) {
-        document.disk_changed(path, self.on_disk(path, document).as_deref());
     }
 
     /// Writes `text` to `path` whatever storage holds there, unless the folder is gone.
@@ -806,13 +782,13 @@ impl State {
         self.explorer.listing(dir)
     }
 
-    /// Applies `changes` to the mirror, the root manifest, the document and the analyzer, returning
+    /// Applies `changes` to the mirror, the root manifest, the documents and the analyzer, returning
     /// whether the program may read a changed file, the reads and writes they call for, and what
-    /// to ask the user about the document.
+    /// to ask the user about a document.
     fn apply(
         &mut self,
         changes: &[Change],
-        document: &mut document::State,
+        documents: &mut documents::State,
         analyzer: &mut Analyzer,
         notice: &mut Option<String>,
     ) -> (bool, Task<Message>, Option<Prompt>) {
@@ -834,18 +810,18 @@ impl State {
             }
             regenerate |= matches!(change, Change::Removed(path) if generated.contains(path));
 
-            // bulin's own changes reach the document through their completions.
+            // bulin's own changes reach the documents through their completions.
             if self.queue.is_echo(change) {
                 continue;
             }
-            let document::Location::Folder(open) = document.location().clone() else {
-                continue;
-            };
             match change {
-                Change::Changed { path, text } if *path == open => match text {
+                Change::Changed { path, .. } if documents.at(path).is_none() => {}
+                Change::Changed { path, text } => match text {
                     Some(text) => {
-                        let asked = self.follow(&open, Some(text.as_str()), document, analyzer);
-                        prompt = prompt.or(asked);
+                        if let Some(document) = documents.at_mut(path) {
+                            let asked = self.follow(path, Some(text), document, analyzer);
+                            prompt = prompt.or(asked);
+                        }
                     }
                     // A queued write's text would be bulin's own, an echo.
                     None if self.queue.newest(path).is_some() => {}
@@ -862,11 +838,16 @@ impl State {
                         ));
                     }
                 },
-                Change::Removed(path) if *path == open || open.strip_prefix(path).is_some() => {
-                    let asked = self.follow(&open, None, document, analyzer);
-                    prompt = prompt.or(asked);
+                Change::Removed(path) => {
+                    for document in documents.iter_mut() {
+                        if let document::Location::Folder(open) = document.location().clone()
+                            && within(&open, path)
+                        {
+                            let asked = self.follow(&open, None, document, analyzer);
+                            prompt = prompt.or(asked);
+                        }
+                    }
                 }
-                Change::Changed { .. } | Change::Removed(_) => {}
             }
         }
         analyzer.changed(&files);
@@ -899,8 +880,8 @@ impl State {
         (relevant, Task::batch(tasks), prompt)
     }
 
-    /// Brings the open folder file `path` in line with storage now holding `text`, `None` when
-    /// the file is gone, unless the document is held. Returns what to ask the user when that
+    /// Brings `document`, the folder file `path`, in line with storage now holding `text`, `None`
+    /// when the file is gone, unless the documents are held. Returns what to ask the user when that
     /// would lose unsaved changes or the file is gone.
     fn follow(
         &mut self,
@@ -909,14 +890,14 @@ impl State {
         document: &mut document::State,
         analyzer: &mut Analyzer,
     ) -> Option<Prompt> {
-        self.disk = Some((path.clone(), text.map(str::to_owned)));
+        document.reported(text);
         if self.held {
             return None;
         }
         let Some(text) = text else {
             // A file deleted earlier was asked about then.
             document.base()?;
-            document.disk_changed(path, None);
+            document.keep();
             return self.ask(Prompt::ChangedOnDisk {
                 path: path.clone(),
                 deleted: true,
@@ -933,10 +914,10 @@ impl State {
             return None;
         }
         if same_text(text, &document.content()) {
-            document.disk_changed(path, Some(text));
+            document.keep();
             None
         } else if !document.is_dirty() {
-            document.reloaded(path, text, analyzer);
+            document.reload(analyzer);
             None
         } else {
             self.ask(Prompt::ChangedOnDisk {
@@ -946,7 +927,7 @@ impl State {
         }
     }
 
-    /// `prompt`, holding the document until the user answers, unless they answer another question
+    /// `prompt`, holding the documents until the user answers, unless they answer another question
     /// already.
     fn ask(&mut self, prompt: Prompt) -> Option<Prompt> {
         if self.held {
@@ -954,28 +935,6 @@ impl State {
         }
         self.held = true;
         Some(prompt)
-    }
-
-    /// What storage holds for the folder file `path`, which is `document`: the last report since
-    /// it opened, or else its `base`.
-    fn on_disk(&self, path: &Path, document: &document::State) -> Option<String> {
-        match &self.disk {
-            Some((at, text)) if at == path => text.clone(),
-            Some(_) | None => document.base().map(str::to_owned),
-        }
-    }
-
-    /// Replaces `document` with the folder file `path` holding `text`.
-    fn show(
-        &mut self,
-        document: &mut document::State,
-        path: Path,
-        text: &str,
-        analyzer: &mut Analyzer,
-        settings: &core::Settings,
-    ) {
-        self.disk = None;
-        document.open(document::Location::Folder(path), text, analyzer, settings);
     }
 
     /// Whether the program may read the file `path`, which changed.
@@ -1104,10 +1063,12 @@ pub fn watch(session: u64, handle: &Handle) -> Subscription<(u64, Watched)> {
     })
 }
 
-/// Whether `document` is a folder file with unsaved changes, which opening another file or leaving
-/// the folder would lose.
-pub fn unsaved(document: &document::State) -> bool {
-    matches!(document.location(), document::Location::Folder(_)) && document.is_dirty()
+/// Whether a folder file among `documents` has unsaved changes, which opening another file or
+/// leaving the folder would lose.
+pub fn unsaved(documents: &documents::State) -> bool {
+    documents.iter().any(|document| {
+        matches!(document.location(), document::Location::Folder(_)) && document.is_dirty()
+    })
 }
 
 /// What an op that succeeded tells the App: the question it raises, else whether the program may
@@ -1116,11 +1077,6 @@ fn settled(prompt: Option<Prompt>, relevant: bool) -> Option<Instruction> {
     prompt
         .map(Instruction::Ask)
         .or_else(|| relevant.then_some(Instruction::ProgramChanged))
-}
-
-/// Whether `document` is the folder file `path`.
-fn is_open(document: &document::State, path: &Path) -> bool {
-    matches!(document.location(), document::Location::Folder(open) if open == path)
 }
 
 /// Where `path` is once `from` moved to `to`, when it is `from` or lies in it.
@@ -1181,7 +1137,7 @@ mod tests {
     /// An open folder with its main file in the document, the initial writes done.
     struct Open {
         state: State,
-        document: document::State,
+        documents: documents::State,
         analyzer: Analyzer,
         _events: Events,
         notice: Option<String>,
@@ -1195,7 +1151,7 @@ mod tests {
             let (analyzer, events) = Analyzer::start(Workspace::Scratch);
             let mut open = Self {
                 state,
-                document: document::State::new(&core::Settings::default()),
+                documents: documents::State::default(),
                 analyzer,
                 _events: events,
                 notice: None,
@@ -1219,7 +1175,7 @@ mod tests {
                 .update(
                     message,
                     now,
-                    &mut self.document,
+                    &mut self.documents,
                     &mut self.analyzer,
                     &core::Settings::default(),
                     &mut self.notice,
@@ -1248,20 +1204,25 @@ mod tests {
         /// Types `text` at the caret, which starts at the start of the document.
         fn type_text(&mut self, text: &str) {
             for character in text.chars() {
-                let _ = self.document.update(
-                    document::Message::Editor(matcha_iced::Event::Editor(
-                        matcha_iced::Action::Type(character),
-                    )),
-                    Instant::now(),
-                    &mut self.analyzer,
-                    &core::Settings::default(),
-                );
+                let _ = self.documents.with_active(|document| {
+                    document.update(
+                        document::Message::Editor(matcha_iced::Event::Editor(
+                            matcha_iced::Action::Type(character),
+                        )),
+                        Instant::now(),
+                        &mut self.analyzer,
+                    )
+                });
             }
+        }
+
+        fn document(&self) -> &document::State {
+            self.documents.active().expect("a document is open").1
         }
 
         /// Saves the document, returning the text the write carries.
         fn save(&mut self) -> String {
-            let action = self.document.save();
+            let action = self.documents.save();
             let Some(document::Save { path, text, base }) = action.instruction else {
                 panic!("a folder file saves through the folder");
             };
@@ -1294,7 +1255,7 @@ mod tests {
         let mut open = Open::new(&[("main.wesl", "a")]);
         open.type_text("x");
         let text = open.save();
-        open.document.open(
+        open.documents.open(
             document::Location::Untitled,
             "elsewhere",
             &mut open.analyzer,
@@ -1311,7 +1272,7 @@ mod tests {
         });
 
         assert!(open.state.is_idle());
-        assert_eq!(open.document.content(), "elsewhere");
+        assert_eq!(open.document().content(), "elsewhere");
     }
 
     #[test]
@@ -1319,14 +1280,14 @@ mod tests {
         let mut open = Open::new(&[("main.wesl", "a")]);
         open.type_text("x");
         let text = open.save();
-        assert!(open.document.is_dirty());
+        assert!(open.document().is_dirty());
 
         let changes = vec![changed("main.wesl", Some(&text))];
         open.wrote("main.wesl", &text, Ok(changes.clone()));
-        assert!(!open.document.is_dirty());
+        assert!(!open.document().is_dirty());
 
         assert!(open.changes(changes).is_none());
-        assert!(!open.document.is_dirty());
+        assert!(!open.document().is_dirty());
         assert_eq!(open.notice, None);
     }
 
@@ -1381,16 +1342,16 @@ mod tests {
 
         let _ = open.changes(vec![changed("main.wesl", Some("b"))]);
 
-        assert_eq!(open.document.content(), "b");
-        assert_eq!(open.document.base(), Some("b"));
-        assert!(!open.document.is_dirty());
+        assert_eq!(open.document().content(), "b");
+        assert_eq!(open.document().base(), Some("b"));
+        assert!(!open.document().is_dirty());
         assert_eq!(open.notice, None);
     }
 
     /// Releases the document after the user answered, returning what the folder asks next.
     fn release(open: &mut Open) -> Option<Instruction> {
         open.state
-            .release(&mut open.document, &mut open.analyzer)
+            .release(&mut open.documents, &mut open.analyzer)
             .instruction
     }
 
@@ -1408,13 +1369,13 @@ mod tests {
                 ..
             }))
         ));
-        assert_eq!(open.document.content(), "xa");
-        assert_eq!(open.document.base(), Some("a"));
-        assert!(open.document.is_dirty());
+        assert_eq!(open.document().content(), "xa");
+        assert_eq!(open.document().base(), Some("a"));
+        assert!(open.document().is_dirty());
         assert_eq!(open.notice, None);
 
-        open.state.keep(&path("main.wesl"), &mut open.document);
-        assert_eq!(open.document.base(), Some("b"));
+        open.documents.at_mut(&path("main.wesl")).unwrap().keep();
+        assert_eq!(open.document().base(), Some("b"));
         assert!(release(&mut open).is_none());
 
         let instruction = open.changes(vec![Change::Removed(path("main.wesl"))]);
@@ -1425,8 +1386,8 @@ mod tests {
                 ..
             }))
         ));
-        assert_eq!(open.document.base(), None);
-        assert_eq!(open.document.content(), "xa");
+        assert_eq!(open.document().base(), None);
+        assert_eq!(open.document().content(), "xa");
     }
 
     #[test]
@@ -1442,8 +1403,8 @@ mod tests {
                 ..
             }))
         ));
-        assert_eq!(open.document.content(), "a");
-        assert!(open.document.is_dirty());
+        assert_eq!(open.document().content(), "a");
+        assert!(open.document().is_dirty());
     }
 
     #[test]
@@ -1465,19 +1426,21 @@ mod tests {
             instruction,
             Some(Instruction::Ask(Prompt::Conflict { deleted: false, .. }))
         ));
-        assert_eq!(open.document.base(), Some("a"));
-        assert!(open.document.is_dirty());
+        assert_eq!(open.document().base(), Some("a"));
+        assert!(open.document().is_dirty());
         assert_eq!(open.notice, None);
         assert!(open.state.is_idle());
 
-        open.state
-            .reload(&path("main.wesl"), &mut open.document, &mut open.analyzer);
+        open.documents
+            .at_mut(&path("main.wesl"))
+            .unwrap()
+            .reload(&mut open.analyzer);
         assert_eq!(
-            open.document.content(),
+            open.document().content(),
             "disk",
             "Reload takes what storage holds"
         );
-        assert!(!open.document.is_dirty());
+        assert!(!open.document().is_dirty());
     }
 
     #[test]
@@ -1491,7 +1454,7 @@ mod tests {
             assert!(!matches!(instruction, Some(Instruction::Ask(_))));
         }
         assert_eq!(open.state.mirror.files()[&path("main.wesl")], "c");
-        assert_eq!(open.document.base(), Some("a"));
+        assert_eq!(open.document().base(), Some("a"));
 
         assert!(matches!(
             release(&mut open),
@@ -1500,9 +1463,15 @@ mod tests {
                 ..
             }))
         ));
-        open.state
-            .reload(&path("main.wesl"), &mut open.document, &mut open.analyzer);
-        assert_eq!(open.document.content(), "c", "Reload takes the newest text");
+        open.documents
+            .at_mut(&path("main.wesl"))
+            .unwrap()
+            .reload(&mut open.analyzer);
+        assert_eq!(
+            open.document().content(),
+            "c",
+            "Reload takes the newest text"
+        );
     }
 
     #[test]
@@ -1543,14 +1512,14 @@ mod tests {
         let settings = Settings::new(Some(path("main.wesl")), Uniforms::default(), None);
         let (mut state, _) = State::new(handle(), 1, settings, false);
         let (mut analyzer, _events) = Analyzer::start(Workspace::Scratch);
-        let mut document = document::State::new(&core::Settings::default());
+        let mut documents = documents::State::default();
         let mut notice = None;
         let mut update = |state: &mut State, message| {
             state
                 .update(
                     message,
                     Instant::now(),
-                    &mut document,
+                    &mut documents,
                     &mut analyzer,
                     &core::Settings::default(),
                     &mut notice,
@@ -1564,7 +1533,7 @@ mod tests {
 
         let scan = BTreeMap::from([(path("main.wesl"), Some("scanned".to_owned()))]);
         assert!(update(&mut state, Message::Watched(1, Watched::Scan(scan))).is_some());
-        assert_eq!(document.content(), "scanned");
+        assert_eq!(documents.active().unwrap().1.content(), "scanned");
     }
 
     #[test]
@@ -1592,7 +1561,7 @@ mod tests {
 
         assert_eq!(open.state.queue.ops().len(), in_flight + 1);
         assert_eq!(open.state.mirror.files()[&path("main.wesl")], "a");
-        assert_eq!(open.document.content(), "xa");
+        assert_eq!(open.document().content(), "xa");
     }
 
     #[test]
@@ -1638,16 +1607,16 @@ mod tests {
                 then: Pending::OpenDocument(file),
             })) if file == path("other.wesl")
         ));
-        assert_eq!(open.document.content(), "xa");
+        assert_eq!(open.document().content(), "xa");
         assert!(release(&mut open).is_none());
 
         let _ = open.state.open(
             path("other.wesl"),
-            &mut open.document,
+            &mut open.documents,
             &mut open.analyzer,
             &core::Settings::default(),
         );
-        assert_eq!(open.document.content(), "o", "discarding opens it anyway");
+        assert_eq!(open.document().content(), "o", "discarding opens it anyway");
     }
 
     #[test]
@@ -1666,12 +1635,12 @@ mod tests {
             instruction,
             Some(Instruction::Ask(Prompt::Unsaved { .. }))
         ));
-        assert_eq!(open.document.content(), "xa");
+        assert_eq!(open.document().content(), "xa");
 
         let _ = release(&mut open);
         let _ = open.state.open(
             path("notes.md"),
-            &mut open.document,
+            &mut open.documents,
             &mut open.analyzer,
             &core::Settings::default(),
         );
@@ -1681,7 +1650,7 @@ mod tests {
             result: Ok("notes".to_owned()),
         });
         assert_eq!(
-            open.document.content(),
+            open.document().content(),
             "notes",
             "discarding opens it anyway"
         );
@@ -1692,12 +1661,12 @@ mod tests {
         let mut open = Open::new(&[("main.wesl", "a"), ("other.wesl", "o")]);
 
         let _ = open.explore(explorer::Message::Open(path("other.wesl")));
-        assert_eq!(open.document.content(), "o");
+        assert_eq!(open.document().content(), "o");
 
         open.open_read("notes.md", Ok("notes".to_owned()));
-        assert_eq!(open.document.content(), "notes");
+        assert_eq!(open.document().content(), "notes");
         assert!(matches!(
-            open.document.location(),
+            open.document().location(),
             document::Location::Folder(file) if *file == path("notes.md")
         ));
 
@@ -1709,7 +1678,7 @@ mod tests {
             result: Ok("late".to_owned()),
         });
         assert_eq!(
-            open.document.content(),
+            open.document().content(),
             "o",
             "a later open supersedes a read"
         );
@@ -1731,7 +1700,7 @@ mod tests {
             let result = runtime.block_on(read(disk.clone(), path(file)));
             open.open_read(file, result);
 
-            assert_eq!(open.document.content(), "a");
+            assert_eq!(open.document().content(), "a");
             let notice = open.notice.take().unwrap();
             assert!(
                 notice.starts_with(&format!("Could not open {file}")),
@@ -1748,9 +1717,9 @@ mod tests {
 
         open.open_read(bulin.as_str(), Ok(source.clone()));
         open.type_text("x");
-        assert_eq!(open.document.content(), source);
-        assert!(!open.document.is_dirty());
-        assert!(open.document.save().instruction.is_none());
+        assert_eq!(open.document().content(), source);
+        assert!(!open.document().is_dirty());
+        assert!(open.documents.save().instruction.is_none());
 
         open.open_read(uniforms.as_str(), Ok("old".to_owned()));
         open.wrote(
@@ -1758,8 +1727,8 @@ mod tests {
             "new",
             Ok(vec![changed(uniforms.as_str(), Some("new"))]),
         );
-        assert_eq!(open.document.content(), "new", "bulin's writes reach it");
-        assert!(!open.document.is_dirty());
+        assert_eq!(open.document().content(), "new", "bulin's writes reach it");
+        assert!(!open.document().is_dirty());
     }
 
     fn radius(value: f32) -> Uniforms {
@@ -1881,7 +1850,7 @@ mod tests {
         )]);
 
         assert_eq!(open.notice, None);
-        assert_eq!(open.document.content(), "x\nya\nb");
-        assert_eq!(open.document.base(), Some("a\nb"));
+        assert_eq!(open.document().content(), "x\nya\nb");
+        assert_eq!(open.document().base(), Some("a\nb"));
     }
 }

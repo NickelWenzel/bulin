@@ -33,4 +33,15 @@ impl<I, M> Action<I, M> {
         self.instruction = Some(instruction);
         self
     }
+
+    /// The same action for a parent whose messages wrap this screen's in `wrap`.
+    pub fn map<N: Send + 'static>(self, wrap: impl Fn(M) -> N + Send + 'static) -> Action<I, N>
+    where
+        M: Send + 'static,
+    {
+        Action {
+            instruction: self.instruction,
+            task: self.task.map(wrap),
+        }
+    }
 }
