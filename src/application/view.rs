@@ -30,12 +30,10 @@ impl Application {
         let panes = container(panes).width(Fill).height(Fill).style(theme::line);
         let body: Element<'_, Message> = match &self.mode {
             Mode::Project(_) => panes.into(),
-            Mode::Folder(state) => row![
-                state.view(&self.document).map(Message::Folder),
-                line(rule::vertical(1)),
-                panes
-            ]
-            .into(),
+            Mode::Folder(state) => {
+                let explorer = state.view(&self.document).map(Message::Folder);
+                self.layout.beside(explorer, panes, Message::Layout)
+            }
         };
         let content = column![
             container(body).height(Fill),
