@@ -254,13 +254,44 @@ impl Application {
                 },
             },
             Message::Menu(message) => {
-                self.menu = None;
-                let task = match message {
-                    menu::Message::Show(title) => {
-                        self.menu = Some(title);
-                        // The editor would otherwise keep taking keys behind the menu.
-                        return operate(focusable::unfocus());
+                let was_active = self.menu.is_active();
+                let message = match message {
+                    // The bar waits while something else is in front.
+                    menu::Message::AltReleased if !was_active && self.is_covered() => {
+                        menu::Message::AltUsed
                     }
+                    menu::Message::Pressed(chord)
+                        if self.settings.keybindings.command(&chord)
+                            == Some(core::settings::Command::FocusMenuBar) =>
+                    {
+                        menu::Message::Close
+                    }
+                    message => message,
+                };
+                let picked = {
+                    let mut menu = std::mem::take(&mut self.menu);
+                    let picked = menu.update(message, |title| self.entries(title));
+                    self.menu = menu;
+                    picked
+                };
+                let Some(picked) = picked else {
+                    return if self.menu.is_active() && !was_active {
+                        // The editor would otherwise keep taking keys behind the menu.
+                        operate(focusable::unfocus())
+                    } else {
+                        Task::none()
+                    };
+                };
+                let task = match picked {
+                    // The menus keep these to themselves.
+                    menu::Message::Show(_)
+                    | menu::Message::Back
+                    | menu::Message::Entered(..)
+                    | menu::Message::MouseMoved
+                    | menu::Message::Pressed(_)
+                    | menu::Message::AltPressed
+                    | menu::Message::AltReleased
+                    | menu::Message::AltUsed => return Task::none(),
                     // A press that closes the menu may have focused something else.
                     menu::Message::Close => {
                         let mut focus = Some(self.documents.focus());
@@ -515,8 +546,37 @@ impl Application {
                 physical,
                 modifiers,
             } => {
-                let command = settings::keymap::chord(&key, physical, modifiers)
-                    .and_then(|chord| self.settings.keybindings.command(&chord));
+                let Some(chord) = settings::keymap::chord(&key, physical, modifiers) else {
+                    return Task::none();
+                };
+                self.menu.key_pressed();
+                let first = self.chord.take();
+                let is_second = first.is_some();
+                let chord = core::settings::Chord {
+                    after: first.map(Box::new),
+                    ..chord
+                };
+                let command = self.settings.keybindings.command(&chord);
+                if command.is_none() && !self.is_covered() {
+                    if is_second {
+                        let is_given_up = chord.key
+                            == core::settings::chord::Key::Named(
+                                core::settings::chord::Named::Escape,
+                            );
+                        if !is_given_up {
+                            self.notice = Some(format!("{} is not a shortcut.", chord.label()));
+                        }
+                        return self.documents.focus();
+                    }
+                    if self.settings.keybindings.leads(&chord) {
+                        self.chord = Some(chord);
+                        // The editor would type the second key.
+                        return operate(focusable::unfocus());
+                    }
+                    if let Some(title) = menu::Title::opened_by(&chord) {
+                        return self.open_menu(title);
+                    }
+                }
                 // The editor already ran its own commands' chords.
                 match command {
                     Some(core::settings::Command::ToggleInlayHints) => {
@@ -556,16 +616,36 @@ impl Application {
                     Some(core::settings::Command::ShowUniforms) => {
                         return self.layout.show(layout::Tab::Uniforms).map(Message::Layout);
                     }
+                    Some(core::settings::Command::FocusMenuBar) => {
+                        self.menu.focus();
+                        return operate(focusable::unfocus());
+                    }
                     Some(command) => {
-                        let Some(number) = command.pane() else {
-                            return Task::none();
+                        if let Some(number) = command.pane() {
+                            let action = self.layout.focus(number);
+                            return self.arranged(action);
+                        }
+                        // The others are entries of the menus or the editor's own.
+                        return match menu::find(command, |title| self.entries(title)) {
+                            Some(_) if command.is_editor() => Task::none(),
+                            Some(menu::Message::Show(title)) => self.open_menu(title),
+                            Some(message) => self.handle(Message::Menu(message), now),
+                            None if is_second => self.documents.focus(),
+                            None => Task::none(),
                         };
-                        let action = self.layout.focus(number);
-                        return self.arranged(action);
                     }
                     None => return Task::none(),
                 }
-                self.settings_changed(now)
+                let task = self.settings_changed(now);
+                if is_second {
+                    Task::batch([self.documents.focus(), task])
+                } else {
+                    task
+                }
+            }
+            Message::ChordDropped => {
+                self.chord = None;
+                Task::none()
             }
             Message::SettingsSaved(result) => {
                 let task = self.settings_writer.saved(&result, &self.settings);
@@ -579,6 +659,25 @@ impl Application {
                 task.map(Message::SettingsSaved)
             }
         }
+    }
+
+    /// What the menu `title` offers now.
+    pub(super) fn entries(&self, title: menu::Title) -> Vec<menu::Entry> {
+        menu::entries(
+            title,
+            &self.mode,
+            &self.documents,
+            &self.recent,
+            &self.settings,
+        )
+    }
+
+    /// Opens the menu `title` and gives it the keys.
+    fn open_menu(&mut self, title: menu::Title) -> Task<Message> {
+        let mut menu = std::mem::take(&mut self.menu);
+        menu.open(title, |title| self.entries(title));
+        self.menu = menu;
+        operate(focusable::unfocus())
     }
 
     /// Acts on what a change to the document asks for, returning its task.

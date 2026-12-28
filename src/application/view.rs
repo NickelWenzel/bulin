@@ -117,14 +117,7 @@ impl Application {
         // The bar stays above every layer, so the window can be moved while a question is open, but
         // its menus wait.
         let covered = layers.iter().any(Option::is_some);
-        let menus = menu::view(
-            self.menu,
-            !covered,
-            &self.mode,
-            &self.documents,
-            &self.recent,
-            &self.settings,
-        );
+        let menus = self.menu.view(!covered, |title| self.entries(title));
         // Equal-width parts keep the title centered whatever the menus measure, and a long one off
         // the buttons.
         let header = row![
@@ -176,7 +169,11 @@ impl Application {
                 Some(Message::DismissNotice),
             ))
         });
+        let chord = self.chord.as_ref().map(|chord| {
+            text!("{} was pressed. Waiting for the second key…", chord.label()).size(theme::SMALL)
+        });
         let messages = column![
+            chord,
             notice,
             self.documents.failure().map(entry),
             folder.map(entry),

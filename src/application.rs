@@ -43,8 +43,9 @@ pub struct Application {
     sessions: u64,
     /// Whether the settings of a folder to open are being read.
     opening_folder: bool,
-    /// The menu of the menu bar that is open.
-    menu: Option<menu::Title>,
+    menu: menu::State,
+    /// The first of two chords, while the second is awaited.
+    chord: Option<core::settings::Chord>,
     modal: Option<Modal>,
     settings: core::Settings,
     settings_writer: settings::Writer,
@@ -98,6 +99,8 @@ pub enum Message {
         physical: keyboard::key::Physical,
         modifiers: keyboard::Modifiers,
     },
+    /// The user turned to something else than the second of two chords.
+    ChordDropped,
     SettingsSaved(Result<(), settings::storage::Error>),
 }
 
@@ -162,7 +165,8 @@ impl Application {
             draining: None,
             sessions: 0,
             opening_folder: false,
-            menu: None,
+            menu: menu::State::default(),
+            chord: None,
             modal: None,
             settings,
             settings_writer: settings::Writer::default(),

@@ -94,10 +94,13 @@ impl From<BTreeMap<String, serde_json::Value>> for Keybindings {
             entries
                 .into_iter()
                 .filter_map(|(command, chord)| {
-                    Some((
-                        serde_json::from_value(serde_json::Value::String(command)).ok()?,
-                        serde_json::from_value(chord).ok()?,
-                    ))
+                    let command: Command =
+                        serde_json::from_value(serde_json::Value::String(command)).ok()?;
+                    let chord: Option<Chord> = serde_json::from_value(chord).ok()?;
+                    // The editor knows only single chords.
+                    let is_known =
+                        !command.is_editor() || chord.iter().all(|chord| chord.after.is_none());
+                    is_known.then_some((command, chord))
                 })
                 .collect(),
         )
@@ -153,6 +156,12 @@ impl Keybindings {
         self.effective()
             .find(|(_, bound)| bound == chord)
             .map(|(command, _)| command)
+    }
+
+    /// Whether a command waits for another chord after `chord`.
+    pub fn leads(&self, chord: &Chord) -> bool {
+        self.effective()
+            .any(|(_, bound)| bound.after.as_deref() == Some(chord))
     }
 
     /// Binds `command` to `chord` alone, replacing its defaults.
@@ -374,5 +383,42 @@ mod tests {
             Settings::from_json(r#"{"version": 2}"#),
             Err(Error::Unsupported(2))
         );
+    }
+
+    #[test]
+    fn two_chords_in_a_row_find_their_command() {
+        let keybindings = Keybindings::default();
+
+        assert!(keybindings.leads(&chord("ctrl+k")));
+        assert!(!keybindings.leads(&chord("ctrl+o")));
+        assert_eq!(keybindings.command(&chord("ctrl+k")), None);
+        assert_eq!(
+            keybindings.command(&chord("ctrl+k ctrl+o")),
+            Some(Command::OpenFolder)
+        );
+        assert_eq!(
+            keybindings.command(&chord("ctrl+o")),
+            Some(Command::OpenFile)
+        );
+    }
+
+    #[test]
+    fn an_editor_command_keeps_its_default_over_two_chords() {
+        let json = r#"{"undo": "ctrl+k u", "nextTab": "ctrl+k n"}"#;
+        let keybindings: Keybindings = serde_json::from_str(json).unwrap();
+
+        assert_eq!(keybindings.chords(Command::Undo), [chord("ctrl+z")]);
+        assert_eq!(keybindings.chords(Command::NextTab), [chord("ctrl+k n")]);
+    }
+
+    #[test]
+    fn no_two_commands_share_a_default() {
+        let keybindings = Keybindings::default();
+        for command in Command::ALL {
+            for chord in keybindings.chords(command) {
+                assert_eq!(keybindings.command(&chord), Some(command), "{chord}");
+                assert!(!keybindings.leads(&chord), "{chord}");
+            }
+        }
     }
 }
