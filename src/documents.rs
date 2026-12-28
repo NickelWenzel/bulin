@@ -17,11 +17,20 @@ use crate::file;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Id(u64);
 
+#[cfg(test)]
+impl Id {
+    pub fn numbered(number: u64) -> Self {
+        Self(number)
+    }
+}
+
 #[derive(Default)]
 pub struct State {
     open: BTreeMap<Id, document::State>,
     /// The document the user works on, `None` when none is open.
     active: Option<Id>,
+    /// The document that wants its tab in front, since it was opened or asked for.
+    revealed: Option<Id>,
     /// How many documents were ever opened, which numbers the next one.
     opened: u64,
     /// Whether the user picks a file to open.
@@ -51,7 +60,25 @@ impl State {
         let id = Id(self.opened);
         let document = document::State::open(location, text, analyzer, settings);
         self.open.insert(id, document);
+        self.reveal(id);
+    }
+
+    /// Makes `id` the document the user works on and has its tab come to the front.
+    pub fn reveal(&mut self, id: Id) {
         self.active = Some(id);
+        self.revealed = Some(id);
+    }
+
+    /// Makes `id` the document the user works on, whose tab they turned to.
+    pub fn used(&mut self, id: Id) {
+        if self.open.contains_key(&id) {
+            self.active = Some(id);
+        }
+    }
+
+    /// The document whose tab has to come to the front, if there is one since the last call.
+    pub fn take_revealed(&mut self) -> Option<Id> {
+        self.revealed.take()
     }
 
     /// Closes every document, whatever is unsaved.
@@ -189,20 +216,31 @@ impl State {
         instructions.into_iter().next()
     }
 
-    pub fn subscription(&self) -> Subscription<Message> {
-        match self.active.and_then(|id| Some((id, self.open.get(&id)?))) {
-            Some((id, document)) => document
-                .subscription()
-                .with(id)
-                .map(|(id, message)| Message::Document(id, message)),
-            None => Subscription::none(),
-        }
+    /// What the editors listen to, for the documents `is_shown` says are on screen.
+    pub fn subscription(&self, is_shown: impl Fn(Id) -> bool) -> Subscription<Message> {
+        let shown = self.open.iter().filter(|(id, _)| is_shown(**id));
+        Subscription::batch(shown.map(|(id, document)| {
+            document
+                .subscription(self.active == Some(*id))
+                .with(*id)
+                .map(|(id, message)| Message::Document(id, message))
+        }))
     }
 
     /// The document the user works on.
     pub fn active(&self) -> Option<(Id, &document::State)> {
         let id = self.active?;
         Some((id, self.open.get(&id)?))
+    }
+
+    /// The open document `id`.
+    pub fn get(&self, id: Id) -> Option<&document::State> {
+        self.open.get(&id)
+    }
+
+    /// The documents that have a tab.
+    pub fn tabs(&self) -> Vec<Id> {
+        self.open.keys().copied().collect()
     }
 
     /// Every open document.

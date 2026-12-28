@@ -131,13 +131,17 @@ impl Application {
         analyzer.set_uniforms(&program.uniforms_package());
         let viewer = viewer::State::new(&program);
 
+        let mut layout = layout::State::new();
+        layout.follow(&documents.tabs());
+        documents.take_revealed();
+
         let application = Self {
             analyzer,
             analyzer_events: analyzer_events.abort_on_drop(),
             documents,
             uniforms,
             viewer,
-            layout: layout::State::new(),
+            layout,
             titlebar: titlebar::State::default(),
             mode: Mode::Project(project::State::new(None, project.shader)),
             opener: folder::opener::Opener::default(),

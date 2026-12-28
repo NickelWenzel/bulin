@@ -1,14 +1,22 @@
-//! The panes of the window: how they are arranged and what frames them.
+//! The panes of the window and the tabs in them: how they are arranged and what frames them.
 
+use iced::advanced::widget::operation::Animation;
 use iced::widget::pane_grid::{self, Configuration, Content, PaneGrid, TitleBar};
-use iced::widget::text;
-use iced::{Element, Theme};
+use iced::widget::{self, container, mouse_area, row, rule, scrollable, space, text};
+use iced::{Center, Element, Fill, Shrink, Task, Theme};
 
+use crate::action::Action;
+use crate::control::icon::{self, icon};
+use crate::control::reveal::reveal_part;
 use crate::control::split::split;
+use crate::documents;
 use crate::theme;
 
 /// The smallest a pane can be made, in logical pixels.
 const MIN_SIZE: f32 = 120.0;
+
+/// The height of a pane's tabs, in logical pixels.
+const STRIP: f32 = 28.0;
 
 /// The width the sidebar starts with, in logical pixels.
 const SIDEBAR: f32 = 260.0;
@@ -19,71 +27,314 @@ const MIN_SIDEBAR: f32 = 140.0;
 /// How close to the line between two panes the cursor can grab it.
 const LEEWAY: f32 = 8.0;
 
+/// How far one line of the mouse wheel scrolls the tabs, in logical pixels.
+const LINE: f32 = 40.0;
+
 pub struct State {
-    panes: pane_grid::State<Pane>,
+    panes: pane_grid::State<Group>,
+    /// The pane documents open in: the one that last showed a document. It stays when its last tab
+    /// closes, unless another pane holds documents.
+    home: pane_grid::Pane,
     /// The width of the sidebar, which every folder opens with.
     sidebar: f32,
 }
 
-#[derive(Debug, Clone)]
-pub enum Message {
-    Dragged(pane_grid::DragEvent),
-    Resized(pane_grid::ResizeEvent),
-    /// The user dragged the sidebar to this width.
-    SidebarResized(f32),
+/// The tabs of a pane.
+struct Group {
+    tabs: Vec<Tab>,
+    /// The index of the tab that shows.
+    shown: usize,
+    /// Names the strip of tabs, to scroll it.
+    strip: widget::Id,
 }
 
-/// What a pane shows.
+/// What a tab shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Pane {
-    Editor,
+pub enum Tab {
+    Document(documents::Id),
     Preview,
     Uniforms,
 }
 
-impl State {
-    pub fn new() -> Self {
+/// How a tab presents itself.
+pub struct Label<'a> {
+    pub glyph: char,
+    pub name: &'a str,
+    /// Where it comes from, when the name alone doesn't tell.
+    pub hint: Option<&'a str>,
+    pub is_dirty: bool,
+    pub is_closable: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    /// The user pressed the mouse button in this pane.
+    Pressed(pane_grid::Pane),
+    Dragged(pane_grid::DragEvent),
+    Resized(pane_grid::ResizeEvent),
+    /// The user dragged the sidebar to this width.
+    SidebarResized(f32),
+    Selected(Tab),
+    Closed(Tab),
+    /// The user turned the wheel over the tabs of this pane, by this far.
+    Scrolled(pane_grid::Pane, f32),
+}
+
+pub enum Instruction {
+    /// The user turned to this document.
+    Used(documents::Id),
+}
+
+impl Tab {
+    fn is_document(self) -> bool {
+        matches!(self, Tab::Document(_))
+    }
+
+    /// Names the tab in the strip.
+    fn id(self) -> widget::Id {
+        widget::Id::from(format!("{self:?}"))
+    }
+}
+
+impl Group {
+    fn new(tab: Option<Tab>) -> Self {
         Self {
-            sidebar: SIDEBAR,
-            panes: pane_grid::State::with_configuration(Configuration::Split {
-                axis: pane_grid::Axis::Vertical,
-                ratio: 0.5,
-                a: Box::new(Configuration::Pane(Pane::Editor)),
-                b: Box::new(Configuration::Split {
-                    axis: pane_grid::Axis::Horizontal,
-                    ratio: 0.6,
-                    a: Box::new(Configuration::Pane(Pane::Preview)),
-                    b: Box::new(Configuration::Pane(Pane::Uniforms)),
-                }),
-            }),
+            tabs: tab.into_iter().collect(),
+            shown: 0,
+            strip: widget::Id::unique(),
         }
     }
 
-    pub fn update(&mut self, message: Message) {
+    fn shown(&self) -> Option<Tab> {
+        self.tabs.get(self.shown).copied()
+    }
+
+    /// Shows `tab` behind the one that shows now.
+    fn add(&mut self, tab: Tab) {
+        let index = (self.shown + 1).min(self.tabs.len());
+        self.tabs.insert(index, tab);
+        self.shown = index;
+    }
+
+    /// Takes the tabs out that `keep` refuses. When the one that shows goes, the next one shows, or
+    /// the last one.
+    fn retain(&mut self, keep: impl Fn(Tab) -> bool) {
+        let before = self.tabs[..self.shown.min(self.tabs.len())]
+            .iter()
+            .filter(|tab| keep(**tab))
+            .count();
+        self.tabs.retain(|tab| keep(*tab));
+        self.shown = before.min(self.tabs.len().saturating_sub(1));
+    }
+}
+
+impl State {
+    pub fn new() -> Self {
+        let panes = pane_grid::State::with_configuration(Configuration::Split {
+            axis: pane_grid::Axis::Vertical,
+            ratio: 0.5,
+            a: Box::new(Configuration::Pane(Group::new(None))),
+            b: Box::new(Configuration::Split {
+                axis: pane_grid::Axis::Horizontal,
+                ratio: 0.6,
+                a: Box::new(Configuration::Pane(Group::new(Some(Tab::Preview)))),
+                b: Box::new(Configuration::Pane(Group::new(Some(Tab::Uniforms)))),
+            }),
+        });
+        let home = panes
+            .iter()
+            .find_map(|(pane, group)| group.tabs.is_empty().then_some(*pane))
+            .expect("invariant: the arrangement has a pane for documents");
+        Self {
+            panes,
+            home,
+            sidebar: SIDEBAR,
+        }
+    }
+
+    pub fn update(&mut self, message: Message) -> Action<Instruction, Message> {
         match message {
+            Message::Pressed(pane) => match self.panes.get(pane).and_then(Group::shown) {
+                Some(tab) => self.used(tab),
+                None => Action::none(),
+            },
             Message::Resized(pane_grid::ResizeEvent { split, ratio }) => {
                 self.panes.resize(split, ratio);
+                Action::none()
             }
             Message::Dragged(pane_grid::DragEvent::Dropped { pane, target }) => {
                 self.panes.drop(pane, target);
+                Action::none()
             }
-            Message::Dragged(_) => {}
-            Message::SidebarResized(width) => self.sidebar = width,
+            Message::Dragged(_) => Action::none(),
+            Message::SidebarResized(width) => {
+                self.sidebar = width;
+                Action::none()
+            }
+            Message::Selected(tab) => {
+                let scroll = self.show(tab);
+                let used = self.used(tab);
+                Action {
+                    instruction: used.instruction,
+                    task: scroll,
+                }
+            }
+            Message::Closed(tab) => {
+                self.retain(|open| open != tab);
+                Action::none()
+            }
+            Message::Scrolled(pane, distance) => match self.panes.get(pane) {
+                Some(group) => Action::task(widget::operation::scroll_by(
+                    group.strip.clone(),
+                    scrollable::AbsoluteOffset {
+                        x: distance,
+                        y: 0.0,
+                    },
+                    Animation::Instant,
+                )),
+                None => Action::none(),
+            },
         }
     }
 
-    /// The panes as `view` frames them, sending `on_message` when the user drags one by its title
-    /// or the line between two.
-    pub fn view<'a, T: 'a>(
+    /// Takes in that the user turned to `tab`, whose pane documents open in from now on if it is
+    /// one.
+    fn used(&mut self, tab: Tab) -> Action<Instruction, Message> {
+        let Tab::Document(id) = tab else {
+            return Action::none();
+        };
+        if let Some((pane, _)) = self.find(tab) {
+            self.home = pane;
+        }
+        Action::instruction(Instruction::Used(id))
+    }
+
+    /// Keeps the tabs in step with the `open` documents: a new one gets a tab where documents open,
+    /// and the tab of a closed one goes.
+    pub fn follow(&mut self, open: &[documents::Id]) {
+        for id in open {
+            if self.find(Tab::Document(*id)).is_none()
+                && let Some(group) = self.panes.get_mut(self.home)
+            {
+                group.add(Tab::Document(*id));
+            }
+        }
+        self.retain(|tab| match tab {
+            Tab::Document(id) => open.contains(&id),
+            Tab::Preview | Tab::Uniforms => true,
+        });
+    }
+
+    /// Brings `tab` to the front of its pane. The preview or the uniforms come back next to each
+    /// other, or right of the documents, when they were closed.
+    pub fn show(&mut self, tab: Tab) -> Task<Message> {
+        if self.find(tab).is_none() {
+            let (axis, beside) = match tab {
+                // Only an open document has a tab.
+                Tab::Document(_) => return Task::none(),
+                Tab::Preview => (pane_grid::Axis::Horizontal, self.find(Tab::Uniforms)),
+                Tab::Uniforms => (pane_grid::Axis::Horizontal, self.find(Tab::Preview)),
+            };
+            let (axis, target) = match beside {
+                Some((pane, _)) => (axis, pane),
+                None => (pane_grid::Axis::Vertical, self.home),
+            };
+            let added = self.panes.split(axis, target, Group::new(Some(tab)));
+            // The preview goes above the uniforms.
+            if let (Some((pane, _)), Tab::Preview, pane_grid::Axis::Horizontal) = (added, tab, axis)
+            {
+                self.panes.swap(pane, target);
+            }
+        }
+        let Some((pane, index)) = self.find(tab) else {
+            return Task::none();
+        };
+        if tab.is_document() {
+            self.home = pane;
+        }
+        let Some(group) = self.panes.get_mut(pane) else {
+            return Task::none();
+        };
+        group.shown = index;
+        reveal_part(group.strip.clone(), tab.id())
+    }
+
+    /// Whether `tab` shows in some pane.
+    pub fn is_shown(&self, tab: Tab) -> bool {
+        self.panes
+            .iter()
+            .any(|(_, group)| group.shown() == Some(tab))
+    }
+
+    /// The pane `tab` is in, and its index there.
+    fn find(&self, tab: Tab) -> Option<(pane_grid::Pane, usize)> {
+        self.panes.iter().find_map(|(pane, group)| {
+            let index = group.tabs.iter().position(|open| *open == tab)?;
+            Some((*pane, index))
+        })
+    }
+
+    /// Takes out the tabs `keep` refuses and the panes that leaves empty.
+    fn retain(&mut self, keep: impl Fn(Tab) -> bool) {
+        for (_, group) in self.panes.iter_mut() {
+            group.retain(&keep);
+        }
+
+        let has_documents = |group: &Group| group.tabs.iter().any(|tab| tab.is_document());
+        if !self.panes.get(self.home).is_some_and(has_documents)
+            && let Some((pane, _)) = self.panes.iter().find(|(_, group)| has_documents(group))
+        {
+            self.home = *pane;
+        }
+        let empty: Vec<_> = self
+            .panes
+            .iter()
+            .filter(|(pane, group)| group.tabs.is_empty() && **pane != self.home)
+            .map(|(pane, _)| *pane)
+            .collect();
+        for pane in empty {
+            self.panes.close(pane);
+        }
+    }
+
+    /// The panes with their tabs, which `label` presents, above the `body` of the one that shows.
+    /// The pane documents open in shows `empty` while it has no tab.
+    pub fn view<'a, T: Clone + 'a>(
         &'a self,
-        view: impl Fn(Pane) -> Content<'a, T>,
+        label: impl Fn(Tab) -> Label<'a>,
+        body: impl Fn(Tab) -> Element<'a, T>,
+        empty: impl Fn() -> Element<'a, T>,
         on_message: fn(Message) -> T,
     ) -> PaneGrid<'a, T> {
-        pane_grid::PaneGrid::new(&self.panes, move |_, pane, _| view(*pane))
-            .spacing(1)
-            .min_size(MIN_SIZE)
-            .on_drag(move |event| on_message(Message::Dragged(event)))
-            .on_resize(LEEWAY, move |event| on_message(Message::Resized(event)))
+        pane_grid::PaneGrid::new(&self.panes, move |pane, group, _| {
+            let tabs = group.tabs.iter().enumerate().map(|(index, tab)| {
+                view_tab(*tab, index == group.shown, label(*tab)).map(on_message)
+            });
+            let strip = scrollable(row(tabs))
+                .id(group.strip.clone())
+                .direction(scrollable::Direction::Horizontal(
+                    scrollable::Scrollbar::hidden(),
+                ))
+                .width(Shrink);
+            let strip = mouse_area(strip).on_scroll(move |delta| {
+                // Tabs lie side by side, so an ordinary wheel moves them sideways.
+                let distance = match delta {
+                    iced::mouse::ScrollDelta::Lines { x, y } => -(x + y) * LINE,
+                    iced::mouse::ScrollDelta::Pixels { x, y } => -(x + y),
+                };
+                on_message(Message::Scrolled(pane, distance))
+            });
+            // What the strip leaves free of the bar drags the pane.
+            let strip = row![space().height(STRIP), strip];
+            Content::new(group.shown().map_or_else(&empty, &body))
+                .title_bar(TitleBar::new(strip).style(theme::panel))
+                .style(theme::surface)
+        })
+        .spacing(1)
+        .min_size(MIN_SIZE)
+        .on_click(move |pane| on_message(Message::Pressed(pane)))
+        .on_drag(move |event| on_message(Message::Dragged(event)))
+        .on_resize(LEEWAY, move |event| on_message(Message::Resized(event)))
     }
 
     /// `sidebar` next to `panes`, sending `on_message` when the user drags the line between them.
@@ -102,25 +353,202 @@ impl State {
     }
 }
 
-/// A pane showing `body` below a bar with its `title` and `controls`.
-pub fn pane<'a, T: 'a>(
-    title: impl text::IntoFragment<'a>,
-    controls: Option<Element<'a, T>>,
-    body: impl Into<Element<'a, T>>,
-) -> Content<'a, T> {
-    let title = text(title)
-        .size(theme::SMALL)
-        .style(|theme: &Theme| theme::muted(theme))
-        .height(theme::CONTROL)
-        .align_y(iced::Center)
-        .wrapping(text::Wrapping::None)
-        .ellipsis(text::Ellipsis::End);
-    let bar = TitleBar::new(title).padding([2, 8]).style(theme::panel);
-    let bar = match controls {
-        Some(controls) => bar
-            .controls(pane_grid::Controls::new(controls))
-            .always_show_controls(),
-        None => bar,
+/// The tab `tab` in its strip.
+fn view_tab(tab: Tab, is_shown: bool, label: Label<'_>) -> Element<'_, Message> {
+    let mark = label
+        .is_dirty
+        .then(|| text("•").size(theme::BODY).line_height(1.0));
+    let close = label
+        .is_closable
+        .then(|| icon::button(icon::CLOSE, "Close", Some(Message::Closed(tab))));
+    let is_closable = label.is_closable;
+    let content = row![
+        icon(label.glyph).size(14),
+        text(label.name)
+            .size(theme::SMALL)
+            .wrapping(text::Wrapping::None),
+        mark,
+        close,
+    ]
+    .spacing(6)
+    .align_y(Center)
+    .height(Fill)
+    .padding(iced::Padding {
+        left: 10.0,
+        right: if is_closable { 4.0 } else { 10.0 },
+        ..iced::Padding::ZERO
+    });
+    // The tab that shows carries on into what it shows, under a line in the accent color.
+    let accent = container(space()).width(Fill).height(2);
+    let accent = accent.style(move |theme: &Theme| {
+        if is_shown {
+            container::background(theme.palette().primary.base.color)
+        } else {
+            container::Style::default()
+        }
+    });
+    let face = container(widget::stack![content, accent])
+        .id(tab.id())
+        .height(STRIP)
+        .style(move |theme: &Theme| container::Style {
+            text_color: if is_shown {
+                Some(theme.palette().background.base.text)
+            } else {
+                theme::muted(theme).color
+            },
+            ..if is_shown {
+                theme::surface(theme)
+            } else {
+                theme::panel(theme)
+            }
+        });
+    let face = mouse_area(face).on_press(Message::Selected(tab));
+    let face = if is_closable {
+        face.on_middle_press(Message::Closed(tab))
+    } else {
+        face
     };
-    Content::new(body).title_bar(bar).style(theme::surface)
+    let face: Element<'_, Message> = match label.hint {
+        Some(hint) => icon::hint(face, hint),
+        None => face.into(),
+    };
+    row![
+        face,
+        container(rule::vertical(1).style(rule::weak)).height(STRIP)
+    ]
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The tabs of each pane, sorted, `[]` being an empty pane.
+    fn tabs(state: &State) -> Vec<String> {
+        let mut tabs: Vec<_> = state
+            .panes
+            .iter()
+            .map(|(_, group)| format!("{:?}", group.tabs))
+            .collect();
+        tabs.sort();
+        tabs
+    }
+
+    fn id(number: u64) -> documents::Id {
+        documents::Id::numbered(number)
+    }
+
+    /// The default arrangement with documents 1 to `count`.
+    fn with_documents(count: u64) -> (State, Vec<documents::Id>) {
+        let mut state = State::new();
+        let open: Vec<_> = (1..=count).map(id).collect();
+        state.follow(&open);
+        (state, open)
+    }
+
+    #[test]
+    fn documents_open_next_to_each_other() {
+        let (state, _) = with_documents(2);
+        let (first, index) = state.find(Tab::Document(id(1))).unwrap();
+        assert_eq!(index, 0);
+        assert_eq!(state.find(Tab::Document(id(2))), Some((first, 1)));
+        assert!(state.is_shown(Tab::Document(id(2))));
+        assert!(!state.is_shown(Tab::Document(id(1))));
+        assert_eq!(state.panes.len(), 3);
+    }
+
+    #[test]
+    fn closing_the_tab_that_shows_shows_its_neighbor() {
+        let (mut state, _) = with_documents(3);
+        let _ = state.show(Tab::Document(id(2)));
+
+        state.follow(&[id(1), id(3)]);
+        assert!(state.is_shown(Tab::Document(id(3))));
+        state.follow(&[id(1)]);
+        assert!(state.is_shown(Tab::Document(id(1))));
+    }
+
+    #[test]
+    fn closing_a_tab_behind_keeps_the_one_that_shows() {
+        let (mut state, _) = with_documents(3);
+        let _ = state.show(Tab::Document(id(2)));
+
+        state.follow(&[id(2), id(3)]);
+        assert!(state.is_shown(Tab::Document(id(2))));
+        state.follow(&[id(2)]);
+        assert!(state.is_shown(Tab::Document(id(2))));
+    }
+
+    #[test]
+    fn the_documents_pane_stays_without_documents() {
+        let (mut state, _) = with_documents(1);
+        state.follow(&[]);
+        assert_eq!(tabs(&state), ["[Preview]", "[Uniforms]", "[]"]);
+
+        for tab in [Tab::Preview, Tab::Uniforms] {
+            let _ = state.update(Message::Closed(tab));
+        }
+        assert_eq!(tabs(&state), ["[]"]);
+
+        state.follow(&[id(7)]);
+        assert!(state.is_shown(Tab::Document(id(7))));
+    }
+
+    #[test]
+    fn closed_views_come_back_in_place() {
+        for (closed, tab) in [
+            (vec![Tab::Preview], Tab::Preview),
+            (vec![Tab::Uniforms], Tab::Uniforms),
+            (vec![Tab::Preview, Tab::Uniforms], Tab::Preview),
+        ] {
+            let (mut state, _) = with_documents(1);
+            for tab in &closed {
+                let _ = state.update(Message::Closed(*tab));
+            }
+            assert!(!state.is_shown(tab), "{closed:?}");
+            assert_eq!(state.panes.len(), 3 - closed.len(), "{closed:?}");
+
+            let _ = state.show(tab);
+            assert!(state.is_shown(tab), "{closed:?}");
+            assert_eq!(state.panes.len(), 4 - closed.len(), "{closed:?}");
+        }
+    }
+
+    #[test]
+    fn the_preview_comes_back_above_the_uniforms() {
+        let (mut state, _) = with_documents(1);
+        let _ = state.update(Message::Closed(Tab::Preview));
+        let _ = state.show(Tab::Preview);
+
+        let regions =
+            state
+                .panes
+                .layout()
+                .pane_regions(1.0, MIN_SIZE, iced::Size::new(1000.0, 800.0));
+        let region = |tab| regions[&state.find(tab).unwrap().0];
+        assert!(region(Tab::Preview).y < region(Tab::Uniforms).y);
+        assert_eq!(region(Tab::Preview).x, region(Tab::Uniforms).x);
+        assert!(region(Tab::Document(id(1))).x < region(Tab::Preview).x);
+    }
+
+    #[test]
+    fn showing_an_open_view_adds_none() {
+        let (mut state, _) = with_documents(1);
+        let _ = state.show(Tab::Preview);
+        assert_eq!(state.panes.len(), 3);
+    }
+
+    #[test]
+    fn turning_to_a_document_tells_which() {
+        let (mut state, _) = with_documents(2);
+        let action = state.update(Message::Selected(Tab::Document(id(1))));
+        assert!(matches!(action.instruction, Some(Instruction::Used(used)) if used == id(1)));
+
+        let (pane, _) = state.find(Tab::Document(id(1))).unwrap();
+        let action = state.update(Message::Pressed(pane));
+        assert!(matches!(action.instruction, Some(Instruction::Used(used)) if used == id(1)));
+
+        let action = state.update(Message::Selected(Tab::Preview));
+        assert!(action.instruction.is_none());
+    }
 }

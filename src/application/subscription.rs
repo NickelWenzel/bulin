@@ -74,7 +74,9 @@ impl Application {
         };
 
         Subscription::batch([
-            self.documents.subscription().map(Message::Documents),
+            self.documents
+                .subscription(|id| self.layout.is_shown(layout::Tab::Document(id)))
+                .map(Message::Documents),
             save,
             self.uniforms.subscription().map(Message::Uniforms),
             folder,

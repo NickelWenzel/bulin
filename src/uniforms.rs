@@ -251,10 +251,15 @@ impl State {
         action
     }
 
-    /// What the panel's title bar offers: turning time on while it is off.
-    pub fn controls(&self) -> Option<Element<'_, Message>> {
-        self.clock.is_none().then(|| {
-            button(
+    pub fn view(&self) -> Element<'_, Message> {
+        let time: Element<'_, Message> = match &self.clock {
+            Some(clock) => row![
+                container(clock.view().map(Message::Clock)).width(Fill),
+                icon::button(icon::CLOSE, "Remove time", Some(Message::RemoveTime)),
+            ]
+            .spacing(4)
+            .into(),
+            None => button(
                 row![icon(icon::ADD), text("Add time")]
                     .spacing(4)
                     .align_y(Center),
@@ -262,18 +267,8 @@ impl State {
             .padding([3, 8])
             .style(theme::flat)
             .on_press(Message::AddTime)
-            .into()
-        })
-    }
-
-    pub fn view(&self) -> Element<'_, Message> {
-        let time = self.clock.as_ref().map(|clock| {
-            row![
-                container(clock.view().map(Message::Clock)).width(Fill),
-                icon::button(icon::CLOSE, "Remove time", Some(Message::RemoveTime)),
-            ]
-            .spacing(4)
-        });
+            .into(),
+        };
 
         let candidate = self
             .candidate

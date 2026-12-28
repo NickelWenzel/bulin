@@ -1,4 +1,4 @@
-use iced::widget::{center, column, container, mouse_area, opaque, row, rule, stack, text};
+use iced::widget::{center, column, container, mouse_area, opaque, row, rule, space, stack, text};
 use iced::{Center, Element, Fill, Theme, color};
 
 use super::*;
@@ -6,40 +6,48 @@ use crate::control::icon::{self, icon};
 
 impl Application {
     pub fn view(&self) -> Element<'_, Message> {
-        let panes = self.layout.view(
-            |pane| match pane {
-                layout::Pane::Editor => {
-                    let Some((id, document)) = self.documents.active() else {
-                        return layout::pane(
-                            "Editor",
-                            None,
-                            center(
-                                text("Open a file from the explorer to edit it.")
-                                    .style(theme::muted),
-                            ),
-                        );
-                    };
-                    let title = format!(
-                        "{}{}",
-                        document.label(),
-                        if self.is_dirty() { " •" } else { "" }
-                    );
-                    let editor = document
-                        .view()
-                        .map(move |message| documents::Message::Document(id, message));
-                    layout::pane(title, None, editor.map(Message::Documents))
-                }
-                layout::Pane::Preview => layout::pane("Preview", None, self.viewer.view()),
-                layout::Pane::Uniforms => layout::pane(
-                    "Uniforms",
-                    self.uniforms
-                        .controls()
-                        .map(|controls| controls.map(Message::Uniforms)),
-                    self.uniforms.view().map(Message::Uniforms),
-                ),
+        let label = |tab| match tab {
+            layout::Tab::Document(id) => layout::Label {
+                glyph: icon::CODE,
+                name: self.documents.get(id).map_or("", document::State::name),
+                hint: self.documents.get(id).map(document::State::label),
+                is_dirty: self.is_dirty(),
+                is_closable: false,
             },
-            Message::Layout,
-        );
+            layout::Tab::Preview => layout::Label {
+                glyph: icon::PREVIEW,
+                name: "Preview",
+                hint: None,
+                is_dirty: false,
+                is_closable: true,
+            },
+            layout::Tab::Uniforms => layout::Label {
+                glyph: icon::SETTINGS,
+                name: "Uniforms",
+                hint: None,
+                is_dirty: false,
+                is_closable: true,
+            },
+        };
+        let body = |tab| match tab {
+            layout::Tab::Document(id) => match self.documents.get(id) {
+                Some(document) => document
+                    .view()
+                    .map(move |message| documents::Message::Document(id, message))
+                    .map(Message::Documents),
+                None => space().into(),
+            },
+            layout::Tab::Preview => self.viewer.view(),
+            layout::Tab::Uniforms => self.uniforms.view().map(Message::Uniforms),
+        };
+        let empty = || {
+            let hint = match self.mode {
+                Mode::Folder(_) => "Open a file from the explorer to edit it.",
+                Mode::Project(_) => "Open a file from the File menu to edit it.",
+            };
+            center(text(hint).style(theme::muted)).padding(16).into()
+        };
+        let panes = self.layout.view(label, body, empty, Message::Layout);
         let panes = container(panes).width(Fill).height(Fill).style(theme::line);
         let body: Element<'_, Message> = match &self.mode {
             Mode::Project(_) => panes.into(),

@@ -410,8 +410,28 @@ impl State {
             .into()
     }
 
-    pub fn subscription(&self) -> Subscription<Message> {
-        self.editor.subscription().map(Message::Editor)
+    /// What the editor listens to. Its find keys reach it wherever focus is, so only the document
+    /// the user works on, which `is_active` says, takes more than the frames that finish its
+    /// highlighting.
+    pub fn subscription(&self, is_active: bool) -> Subscription<Message> {
+        let events = self.editor.subscription();
+        if is_active {
+            events.map(Message::Editor)
+        } else {
+            events.filter_map(|event| {
+                matches!(event, Event::HighlightSweep).then_some(Message::Editor(event))
+            })
+        }
+    }
+
+    /// The name of the shader's file.
+    pub fn name(&self) -> &str {
+        match &self.location {
+            Location::Untitled => None,
+            Location::File(file) => file.file_name(),
+            Location::Folder(path) => Some(path.name()),
+        }
+        .unwrap_or("New file")
     }
 
     /// The shader's file for a title.
