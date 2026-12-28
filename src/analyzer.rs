@@ -17,6 +17,7 @@ mod native;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
+use matcha_core::DocId;
 use matcha_iced::CodeEditor;
 use matcha_iced::lsp::client::{self, Events};
 use matcha_iced::lsp::gen_lsp_types::{
@@ -58,7 +59,7 @@ fn files() -> Vec<(String, String)> {
 /// The document name of a shader that has no file yet.
 const UNTITLED: &str = "untitled.wesl";
 
-/// A running wgsl-analyzer serving one shader editor at a time.
+/// A running wgsl-analyzer serving the shader editors attached to it.
 ///
 /// Every call that talks to the server delivers what it queued before returning, so callers
 /// have nothing to flush.
@@ -72,6 +73,9 @@ pub struct Analyzer {
     root: Uri,
     /// The uniforms package's module, open on the server but never shown.
     uniforms: CodeEditor,
+    /// Under which URI each attached editor's document is open. The server takes one document for
+    /// each.
+    open: Vec<(DocId, Uri)>,
     /// File changes waiting for the server to run, since the client drops notifications before.
     pending: Vec<FileEvent>,
 }
@@ -92,6 +96,7 @@ impl Analyzer {
             generation: 0,
             root,
             uniforms: CodeEditor::new(""),
+            open: Vec::new(),
             pending: Vec::new(),
         };
         analyzer.open_uniforms();
@@ -190,11 +195,18 @@ impl Analyzer {
     /// Starts analyzing `editor`'s text as the shader at `location`. A folder file is analyzed only
     /// when it is a shader of the user's, outside `.bulin/`.
     pub fn attach(&mut self, editor: &mut CodeEditor, location: &Location) {
-        let Some(uri) = document_uri(&self.root, location) else {
+        let taken = |uri: &Uri| self.open.iter().any(|(_, open)| open == uri);
+        // Files of the same name from different directories, and shaders without a file, would
+        // share a URI.
+        let Some(uri) = (1..)
+            .map_while(|copy| document_uri(&self.root, location, copy))
+            .find(|uri| !taken(uri))
+        else {
             return;
         };
-        if let Err(error) = editor.open_lsp(&mut self.client, &uri, "wesl") {
-            tracing::warn!("cannot open {uri} on wgsl-analyzer: {error}");
+        match editor.open_lsp(&mut self.client, &uri, "wesl") {
+            Ok(()) => self.open.push((editor.document().doc_id(), uri)),
+            Err(error) => tracing::warn!("cannot open {uri} on wgsl-analyzer: {error}"),
         }
         self.link.flush();
     }
@@ -202,6 +214,8 @@ impl Analyzer {
     /// Stops analyzing `editor`, clearing what the server reported for it.
     pub fn detach(&mut self, editor: &mut CodeEditor) {
         editor.close_lsp(&mut self.client);
+        let closed = editor.document().doc_id();
+        self.open.retain(|(open, _)| *open != closed);
         self.link.flush();
     }
 
@@ -215,8 +229,8 @@ impl Analyzer {
     /// Tells the server `editor` was saved at `after`, having been at `before`. A new name moves
     /// the document, since the name decides its URI.
     pub fn saved(&mut self, editor: &mut CodeEditor, before: &Location, after: &Location) {
-        let uri = document_uri(&self.root, after);
-        if uri.is_some() && document_uri(&self.root, before) == uri {
+        let uri = document_uri(&self.root, after, 1);
+        if uri.is_some() && document_uri(&self.root, before, 1) == uri {
             log_refusal(editor.save_lsp(&mut self.client));
             self.link.flush();
         } else {
@@ -227,18 +241,24 @@ impl Analyzer {
     /// Reopens `editor`, analyzed at `before`, under the name of `after`. A location that isn't
     /// analyzed, such as a file that isn't a shader, leaves it closed.
     pub fn moved(&mut self, editor: &mut CodeEditor, before: &Location, after: &Location) {
-        if document_uri(&self.root, before).is_some() {
+        if document_uri(&self.root, before, 1).is_some() {
             self.detach(editor);
         }
         self.attach(editor, after);
     }
 
-    /// Applies one server event to `editor`; its edits mark the editor dirty like typing does.
-    pub fn receive(&mut self, event: client::Event, editor: &mut CodeEditor) {
+    /// Applies one server event to the editors it is about among `editors`; its edits mark an editor
+    /// dirty like typing does.
+    pub fn receive(&mut self, event: client::Event, editors: &mut [&mut CodeEditor]) {
         for update in self.client.receive(event) {
             match update {
                 Update::Document(document) => {
-                    log_refusal(editor.apply_lsp(&mut self.client, document));
+                    let editor = editors
+                        .iter_mut()
+                        .find(|editor| editor.document().doc_id() == document.doc_id());
+                    if let Some(editor) = editor {
+                        log_refusal(editor.apply_lsp(&mut self.client, document));
+                    }
                 }
                 Update::Status(status) => {
                     tracing::info!("wgsl-analyzer: {status:?}");
@@ -251,7 +271,7 @@ impl Analyzer {
                 }
                 Update::Log(entry) => tracing::debug!("wgsl-analyzer: {}", entry.text()),
                 Update::Error(error) => tracing::warn!("wgsl-analyzer: {error}"),
-                // Renames only reach the open shader, so edits for other files never come.
+                // A rename reaches the open shaders only: edits for other files are dropped.
                 Update::FileEdits(_) | Update::Notification(_) | Update::Trace(_) => {}
             }
         }
@@ -263,12 +283,14 @@ impl Analyzer {
 /// it isn't analyzed. A project document is named as a `.wesl` module, since the server treats
 /// `import` in a `.wgsl` file as an error. A folder file keeps its path, and only the user's shaders
 /// are analyzed: `.bulin/uniforms/package.wesl` is already open as the uniforms package.
-fn document_uri(root: &Uri, location: &Location) -> Option<Uri> {
+///
+/// `copy` counts the project documents of the same name from 1. A folder file has one URI only.
+fn document_uri(root: &Uri, location: &Location, copy: usize) -> Option<Uri> {
     let name = match location {
         Location::Untitled => UNTITLED,
         Location::File(file) => file.file_name().unwrap_or(UNTITLED),
         Location::Folder(path) => {
-            return (is_shader(path) && !path.as_str().starts_with(".bulin/"))
+            return (copy == 1 && is_shader(path) && !path.as_str().starts_with(".bulin/"))
                 .then(|| uri(root, path.as_str()));
         }
     };
@@ -280,7 +302,11 @@ fn document_uri(root: &Uri, location: &Location) -> Option<Uri> {
     uri.path_segments_mut()
         .expect("invariant: the workspace root is a file URI")
         .pop_if_empty()
-        .push(&format!("{stem}.wesl"));
+        .push(&if copy == 1 {
+            format!("{stem}.wesl")
+        } else {
+            format!("{stem}-{copy}.wesl")
+        });
     Some(uri)
 }
 
@@ -294,8 +320,7 @@ fn uri(root: &Uri, path: &str) -> Uri {
     uri
 }
 
-/// Logs an update the editor refused. Its jump, a definition in another document, is dropped:
-/// the editor holds one shader.
+/// Logs an update the editor refused. Its jump, a definition in another document, is dropped.
 fn log_refusal(applied: update::Applied) {
     if let Some(refusal) = applied.refused {
         tracing::debug!("wgsl-analyzer update not applied: {refusal}");
@@ -373,7 +398,7 @@ mod tests {
             }
             assert!(Instant::now() < deadline, "still {errors:?} after 30 s");
             match events.next().now_or_never() {
-                Some(Some(event)) => analyzer.receive(event, editor),
+                Some(Some(event)) => analyzer.receive(event, &mut [editor]),
                 Some(None) => panic!("the server stopped"),
                 None => thread::sleep(Duration::from_millis(10)),
             }
@@ -528,11 +553,43 @@ mod tests {
             assert!(Instant::now() < deadline, "no error diagnostic within 30 s");
 
             match events.next().now_or_never() {
-                Some(Some(event)) => analyzer.receive(event, &mut editor),
+                Some(Some(event)) => analyzer.receive(event, &mut [&mut editor]),
                 Some(None) => panic!("the server stopped"),
                 None => thread::sleep(Duration::from_millis(10)),
             }
         }
+    }
+
+    #[test]
+    fn two_untitled_shaders_are_analyzed_side_by_side() {
+        let (mut analyzer, mut events) = Analyzer::start(Workspace::Scratch);
+        let mut broken = CodeEditor::new("fn f() -> i32 { return 1.0; }");
+        let mut sound = CodeEditor::new("fn f() -> i32 { return 1; }");
+        let mut twice =
+            CodeEditor::new("fn f() -> i32 { return 1.0; }\nfn g() -> i32 { return 1.0; }");
+        for editor in [&mut broken, &mut sound, &mut twice] {
+            analyzer.attach(editor, &Location::Untitled);
+        }
+        let count = |editor: &CodeEditor| {
+            editor
+                .document()
+                .diagnostics_in(0..u32::MAX)
+                .filter(|(_, severity, _)| *severity == Severity::Error)
+                .count()
+        };
+
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while (count(&broken), count(&twice)) != (1, 2) {
+            assert!(Instant::now() < deadline, "not every shader within 30 s");
+            match events.next().now_or_never() {
+                Some(Some(event)) => {
+                    analyzer.receive(event, &mut [&mut broken, &mut sound, &mut twice]);
+                }
+                Some(None) => panic!("the server stopped"),
+                None => thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        assert_eq!(count(&sound), 0);
     }
 
     #[test]
@@ -542,12 +599,12 @@ mod tests {
             let location = file.map_or(Location::Untitled, |file| {
                 Location::File(file::Name::from(file))
             });
-            super::document_uri(&root, &location)
+            super::document_uri(&root, &location, 1)
                 .expect("a project document is analyzed")
                 .to_string()
         };
         let folder = |file: &str| {
-            super::document_uri(&root, &Location::Folder(path(file))).map(|uri| uri.to_string())
+            super::document_uri(&root, &Location::Folder(path(file)), 1).map(|uri| uri.to_string())
         };
         assert_eq!(
             folder("dir/sky.wgsl").as_deref(),
@@ -586,7 +643,7 @@ mod tests {
         let errors = loop {
             assert!(Instant::now() < deadline, "no error diagnostic within 30 s");
             match events.next().now_or_never() {
-                Some(Some(event)) => analyzer.receive(event, &mut editor),
+                Some(Some(event)) => analyzer.receive(event, &mut [&mut editor]),
                 Some(None) => panic!("the server stopped"),
                 None => thread::sleep(Duration::from_millis(10)),
             }
@@ -626,7 +683,7 @@ mod tests {
                 }
                 assert!(Instant::now() < deadline, "errors still {any} after 30 s");
                 match events.next().now_or_never() {
-                    Some(Some(event)) => analyzer.receive(event, editor),
+                    Some(Some(event)) => analyzer.receive(event, &mut [editor]),
                     Some(None) => panic!("the server stopped"),
                     None => thread::sleep(Duration::from_millis(10)),
                 }

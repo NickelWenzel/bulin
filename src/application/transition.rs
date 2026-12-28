@@ -12,7 +12,7 @@ pub enum Pending {
     /// A project file and its text, which parses.
     OpenProject(file::Name, Arc<String>),
     CloseFolder,
-    /// A folder file to make the document.
+    /// A folder file to open.
     OpenDocument(core::folder::Path),
     NewProject,
     OpenFile,
@@ -73,7 +73,7 @@ impl Application {
             Some(Busy::Prompt)
         } else if self.opening_folder
             || is_saving_project
-            || self.document.is_loading()
+            || self.documents.is_busy()
             || self.opener.is_busy()
         {
             Some(Busy::Dialog)
@@ -101,13 +101,15 @@ impl Application {
     pub(super) fn is_dirty(&self) -> bool {
         match &self.mode {
             Mode::Project(state) => state.is_dirty() || self.is_file_dirty(),
-            Mode::Folder(_) => folder::unsaved(&self.document),
+            Mode::Folder(_) => folder::unsaved(&self.documents),
         }
     }
 
-    /// Whether the document is a file picked in a dialog, with unsaved changes.
+    /// Whether a document is a file picked in a dialog, with unsaved changes.
     pub(super) fn is_file_dirty(&self) -> bool {
-        matches!(self.document.location(), document::Location::File(_)) && self.document.is_dirty()
+        self.documents.iter().any(|document| {
+            matches!(document.location(), document::Location::File(_)) && document.is_dirty()
+        })
     }
 
     /// Does `then` unless the app is busy, asking first when it would replace unsaved changes.
@@ -156,8 +158,8 @@ impl Application {
                 then,
                 step: Step::File,
             });
-            // Straight to the document: draining would refuse its save.
-            return self.document.save().task.map(Message::Document);
+            // Straight to the documents: draining would refuse its save.
+            return self.documents.save().task.map(Message::Documents);
         }
         if let Mode::Project(state) = &mut self.mode
             && state.is_dirty()
@@ -170,7 +172,7 @@ impl Application {
             return state
                 .save(
                     project::Target::File,
-                    self.document.content(),
+                    self.documents.shader(),
                     self.uniforms.uniforms().clone(),
                     self.uniforms.clock(),
                 )
@@ -231,7 +233,12 @@ impl Application {
             }
             Pending::OpenDocument(path) => match &mut self.mode {
                 Mode::Folder(state) => state
-                    .open(path, &mut self.document, &mut self.analyzer, &self.settings)
+                    .open(
+                        path,
+                        &mut self.documents,
+                        &mut self.analyzer,
+                        &self.settings,
+                    )
                     .map(Message::Folder),
                 Mode::Project(_) => Task::none(),
             },
@@ -240,9 +247,9 @@ impl Application {
                 self.load(None, core::Project::untitled());
                 Task::none()
             }
-            Pending::OpenFile => self.document.open_file().map(Message::Document),
+            Pending::OpenFile => self.documents.open_file().map(Message::Documents),
             Pending::NewFile => {
-                self.document.new_file(&mut self.analyzer, &self.settings);
+                self.documents.new_file(&mut self.analyzer, &self.settings);
                 self.program_changed();
                 Task::none()
             }

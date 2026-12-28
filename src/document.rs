@@ -13,24 +13,29 @@ use crate::file;
 use crate::settings::keymap;
 
 use iced::widget::container;
-use iced::{Element, Task};
+use iced::{Element, Task, widget};
 
-use std::sync::Arc;
-
+/// One open document: its editor and how its text differs from what storage holds.
 pub struct State {
+    /// Names the editor's widget, so focus can be given to this document.
+    widget: widget::Id,
     location: Location,
     /// The file's path, shortened to fit a title.
     label: Option<String>,
     editor: CodeEditor,
-    is_loading: bool,
+    /// Whether the document is being saved, its dialog included.
+    is_saving: bool,
     /// The text last loaded or saved, which storage holds, or `None` when the file is gone.
     base: Option<String>,
+    /// What storage last reported for a folder file, `None` when the file is gone. It differs from
+    /// `base` while the user hasn't been asked about a change yet.
+    disk: Option<String>,
     /// Whether the editor's text differs from `base`, kept current after every change to either.
     dirty: bool,
     /// Whether edits and saves are refused, for the files bulin generates.
     read_only: bool,
     problems: Problems,
-    /// Why the last file action failed, until the next one starts.
+    /// Why the last save failed, until the next one starts.
     failure: Option<String>,
 }
 
@@ -83,7 +88,7 @@ pub enum Location {
 #[derive(Debug, Clone)]
 pub enum Message {
     Editor(Event),
-    FileOpened(Result<(file::Name, Arc<String>), file::Error>),
+
     /// Where the file was saved, with the text saved there.
     FileSaved(Result<(file::Name, String), file::Error>),
 }
@@ -105,64 +110,45 @@ pub struct Save {
 }
 
 impl State {
-    /// An empty untitled document that isn't analyzed, edited with `settings`.
-    pub fn new(settings: &core::Settings) -> Self {
-        Self::at(Location::Untitled, "", settings)
-    }
-
-    /// Replaces the document with the one at `location`, holding `text` as storage does, and
-    /// analyzes it. bulin's own files under `.bulin/` are read-only, since bulin rewrites them.
-    ///
-    /// Undo brings nothing back from the previous document.
+    /// The document at `location`, holding `text` as storage does, edited with `settings` and
+    /// analyzed. bulin's own files under `.bulin/` are read-only, since bulin rewrites them.
     pub fn open(
-        &mut self,
         location: Location,
         text: &str,
         analyzer: &mut Analyzer,
         settings: &core::Settings,
-    ) {
-        self.detach(analyzer);
-        *self = Self::at(location, text, settings);
-        analyzer.attach(&mut self.editor, &self.location);
-    }
-
-    /// Replaces the document with an empty untitled one that isn't analyzed, for when no file is
-    /// open.
-    pub fn close(&mut self, analyzer: &mut Analyzer, settings: &core::Settings) {
-        self.detach(analyzer);
-        *self = Self::new(settings);
-    }
-
-    /// Replaces the document with an untitled one holding the default shader, unless a file
-    /// dialog is open.
-    pub fn new_file(&mut self, analyzer: &mut Analyzer, settings: &core::Settings) {
-        if self.is_loading {
-            return;
+    ) -> Self {
+        let (label, read_only) = match &location {
+            Location::Untitled => (None, false),
+            Location::File(file) => (file.as_str().map(shorten), false),
+            Location::Folder(path) => (
+                Some(shorten(path.as_str())),
+                path.as_str().starts_with(".bulin/"),
+            ),
+        };
+        let widget = widget::Id::unique();
+        let mut editor = wgsl_editor(text, settings).id(widget.clone());
+        analyzer.attach(&mut editor, &location);
+        Self {
+            widget,
+            location,
+            label,
+            editor,
+            is_saving: false,
+            base: Some(text.to_owned()),
+            disk: Some(text.to_owned()),
+            dirty: false,
+            read_only,
+            problems: Problems::default(),
+            failure: None,
         }
-        self.open(
-            Location::Untitled,
-            core::program::DEFAULT_SOURCE,
-            analyzer,
-            settings,
-        );
-    }
-
-    /// Lets the user pick a file to replace the document with, unless a file dialog is open.
-    pub fn open_file(&mut self) -> Task<Message> {
-        if self.is_loading {
-            return Task::none();
-        }
-        self.is_loading = true;
-        self.failure = None;
-
-        Task::perform(file::open_file(), Message::FileOpened)
     }
 
     /// Saves the document: a folder file through the folder, which the instruction asks for, and
-    /// any other to its file, or where the user says when it has none. Does nothing while a file
-    /// dialog is open or for a read-only document.
+    /// any other to its file, or where the user says when it has none. Does nothing while a save
+    /// runs or for a read-only document.
     pub fn save(&mut self) -> Action<Save, Message> {
-        if self.is_loading || self.read_only {
+        if self.is_saving || self.read_only {
             return Action::none();
         }
         self.failure = None;
@@ -177,7 +163,7 @@ impl State {
             Location::File(file) => Some(file.clone()),
             Location::Untitled => None,
         };
-        self.is_loading = true;
+        self.is_saving = true;
 
         Action::task(Task::perform(
             save(file, self.content()),
@@ -185,12 +171,12 @@ impl State {
         ))
     }
 
-    /// Saves the document where the user says, unless a file dialog is open.
+    /// Saves the document where the user says, unless a save runs.
     pub fn save_as(&mut self) -> Task<Message> {
-        if self.is_loading {
+        if self.is_saving {
             return Task::none();
         }
-        self.is_loading = true;
+        self.is_saving = true;
         self.failure = None;
 
         Task::perform(save(None, self.content()), Message::FileSaved)
@@ -249,15 +235,14 @@ impl State {
         self.problems = Problems::default();
     }
 
-    /// Applies an analyzer event. Its edits, such as formatting or a rename, change the shader
-    /// like typing does.
-    pub fn lsp(
-        &mut self,
-        analyzer: &mut Analyzer,
-        event: client::Event,
-    ) -> Action<Instruction, Message> {
-        analyzer.receive(event, &mut self.editor);
+    /// The editor, for the analyzer to apply an event to. [`State::analyzed`] takes in the outcome.
+    pub fn editor(&mut self) -> &mut CodeEditor {
+        &mut self.editor
+    }
 
+    /// Takes in what an analyzer event did to the editor. Its edits, such as formatting or a rename,
+    /// change the shader like typing does.
+    pub fn analyzed(&mut self) -> Option<Instruction> {
         let diagnostics = self.editor.document().diagnostics_in(0..u32::MAX);
         self.problems = diagnostics.fold(Problems::default(), |mut problems, (_, severity, _)| {
             match severity {
@@ -270,9 +255,9 @@ impl State {
 
         if self.editor.take_dirty() {
             self.check_dirty();
-            self.changed(Action::none())
+            self.changed(Action::<_, Message>::none()).instruction
         } else {
-            Action::none()
+            None
         }
     }
 
@@ -281,27 +266,11 @@ impl State {
         message: Message,
         now: Instant,
         analyzer: &mut Analyzer,
-        settings: &core::Settings,
     ) -> Action<Instruction, Message> {
         match message {
             Message::Editor(event) => self.dispatch(event, now, analyzer),
-            Message::FileOpened(result) => {
-                self.is_loading = false;
-
-                match result {
-                    Ok((path, contents)) => {
-                        self.open(Location::File(path), &contents, analyzer, settings);
-                        Action::instruction(Instruction::Changed)
-                    }
-                    Err(file::Error::DialogClosed) => Action::none(),
-                    Err(error) => {
-                        self.failure = Some(format!("Could not open the shader: {error}"));
-                        Action::none()
-                    }
-                }
-            }
             Message::FileSaved(result) => {
-                self.is_loading = false;
+                self.is_saving = false;
 
                 let saved = match result {
                     Ok((path, text)) => {
@@ -329,38 +298,40 @@ impl State {
         }
     }
 
-    /// Takes in that the folder file `path` was saved with `text`, when it is still this
-    /// document.
-    pub fn saved(&mut self, path: &Path, text: &str) {
+    /// Takes in that the folder saved this file with `text`.
+    pub fn saved(&mut self, text: &str) {
+        self.disk = Some(text.to_owned());
         // A read-only document saves nothing, so a write to its file is bulin's and reaches it as
         // a change on disk.
-        if !self.is_at(path) || self.read_only {
+        if self.read_only {
             return;
         }
         self.base = Some(text.to_owned());
         self.check_dirty();
     }
 
-    /// Replaces the text of the folder file `path`, which this document holds without unsaved
-    /// changes, with what storage now holds. The replacement can be undone like an edit.
-    pub fn reloaded(&mut self, path: &Path, text: &str, analyzer: &mut Analyzer) {
-        if !self.is_at(path) {
+    /// Notes that storage now holds `text` for this folder file, `None` when the file is gone,
+    /// which leaves the document alone until it reloads or keeps its text.
+    pub fn reported(&mut self, text: Option<&str>) {
+        self.disk = text.map(str::to_owned);
+    }
+
+    /// Replaces the text of this folder file with what storage holds, if it holds anything. The
+    /// replacement can be undone like an edit.
+    pub fn reload(&mut self, analyzer: &mut Analyzer) {
+        let Some(text) = self.disk.clone() else {
             return;
-        }
-        self.editor.load(text, None);
+        };
+        self.editor.load(text.as_str(), None);
         analyzer.sync(&mut self.editor);
         self.editor.take_dirty();
-        self.base = Some(text.to_owned());
+        self.base = Some(text);
         self.check_dirty();
     }
 
-    /// Notes that storage holds `text` for the folder file `path`, `None` when the file is gone,
-    /// while the editor keeps its own text.
-    pub fn disk_changed(&mut self, path: &Path, text: Option<&str>) {
-        if !self.is_at(path) {
-            return;
-        }
-        self.base = text.map(str::to_owned);
+    /// Keeps the editor's text over what storage holds, so the next save overwrites it.
+    pub fn keep(&mut self) {
+        self.base = self.disk.clone();
         self.check_dirty();
     }
 
@@ -391,6 +362,11 @@ impl State {
     /// The text last loaded or saved, `None` when the file is gone.
     pub fn base(&self) -> Option<&str> {
         self.base.as_deref()
+    }
+
+    /// What storage last reported for this folder file, `None` when the file is gone.
+    pub fn disk(&self) -> Option<&str> {
+        self.disk.as_deref()
     }
 
     /// Whether the editor holds changes storage doesn't.
@@ -443,41 +419,23 @@ impl State {
         self.label.as_deref().unwrap_or("New file")
     }
 
-    /// Why the last file action failed.
+    /// Why the last save failed.
     pub fn failure(&self) -> Option<&str> {
         self.failure.as_deref()
     }
 
-    /// Whether a file dialog is open.
-    pub fn is_loading(&self) -> bool {
-        self.is_loading
+    /// Whether the document is being saved, its dialog included.
+    pub fn is_saving(&self) -> bool {
+        self.is_saving
+    }
+
+    /// Gives the editor focus.
+    pub fn focus<T: Send + 'static>(&self) -> Task<T> {
+        widget::operation::focus(self.widget.clone())
     }
 
     pub fn content(&self) -> String {
         self.editor.document().text().into_owned()
-    }
-
-    /// The document at `location`, holding `text` as storage does, not analyzed yet.
-    fn at(location: Location, text: &str, settings: &core::Settings) -> Self {
-        let (label, read_only) = match &location {
-            Location::Untitled => (None, false),
-            Location::File(file) => (file.as_str().map(shorten), false),
-            Location::Folder(path) => (
-                Some(shorten(path.as_str())),
-                path.as_str().starts_with(".bulin/"),
-            ),
-        };
-        Self {
-            location,
-            label,
-            editor: wgsl_editor(text, settings),
-            is_loading: false,
-            base: Some(text.to_owned()),
-            dirty: false,
-            read_only,
-            problems: Problems::default(),
-            failure: None,
-        }
     }
 
     /// Applies an editor event and tells the analyzer what it changed. A read-only document
@@ -503,7 +461,7 @@ impl State {
     }
 
     /// Whether this document is the folder file `path`.
-    fn is_at(&self, path: &Path) -> bool {
+    pub fn is_at(&self, path: &Path) -> bool {
         matches!(&self.location, Location::Folder(at) if at == path)
     }
 
@@ -632,75 +590,17 @@ fn shorten(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::thread;
-    use std::time::Duration;
-
-    use iced::futures::{FutureExt, StreamExt};
     use iced::time::Instant;
-    use matcha_iced::lsp::client::Events;
 
-    use super::{Instruction, Location, Message, State, shorten};
+    use super::{Location, Message, State, shorten};
     use crate::analyzer::{Analyzer, Workspace};
+    use crate::core::Settings;
     use crate::core::folder::Path;
-    use crate::core::{Program, Settings, Uniforms};
-    use crate::file;
-
-    #[test]
-    fn a_cancelled_open_keeps_unsaved_changes() {
-        let (mut analyzer, _events) = Analyzer::start(Workspace::Scratch);
-        let mut document = State::new(&Settings::default());
-        document.dirty = true;
-
-        let action = document.update(
-            Message::FileOpened(Err(file::Error::DialogClosed)),
-            Instant::now(),
-            &mut analyzer,
-            &Settings::default(),
-        );
-
-        assert!(action.instruction.is_none());
-        assert!(document.dirty);
-        assert_eq!(document.failure(), None);
-    }
-
-    #[test]
-    fn a_failed_open_is_reported() {
-        let (mut analyzer, _events) = Analyzer::start(Workspace::Scratch);
-        let mut document = State::new(&Settings::default());
-        let error = file::Error::Io(Arc::new(std::io::Error::other("disk on fire")));
-
-        let _ = document.update(
-            Message::FileOpened(Err(error)),
-            Instant::now(),
-            &mut analyzer,
-            &Settings::default(),
-        );
-
-        assert!(document.failure().is_some());
-    }
-
-    #[test]
-    fn a_new_file_starts_from_a_shader_that_compiles() {
-        let (mut analyzer, _events) = Analyzer::start(Workspace::Scratch);
-        let mut document = State::new(&Settings::default());
-        document.dirty = true;
-
-        document.new_file(&mut analyzer, &Settings::default());
-
-        assert!(!document.dirty);
-        assert!(
-            Program::project(document.content(), Uniforms::default(), None)
-                .compile()
-                .is_ok()
-        );
-    }
 
     #[test]
     fn typing_in_a_folder_file_marks_it_dirty_without_changing_the_preview() {
         let (mut analyzer, _events) = Analyzer::start(Workspace::Scratch);
-        let mut document = State::new(&Settings::default());
-        document.open(
+        let mut document = State::open(
             Location::Folder(Path::new("main.wesl").unwrap()),
             "a",
             &mut analyzer,
@@ -708,7 +608,7 @@ mod tests {
         );
         let typed = Message::Editor(matcha_iced::Event::Editor(matcha_iced::Action::Type('x')));
 
-        let action = document.update(typed, Instant::now(), &mut analyzer, &Settings::default());
+        let action = document.update(typed, Instant::now(), &mut analyzer);
         assert!(action.instruction.is_none());
         assert!(document.is_dirty());
         assert_eq!(document.label(), "main.wesl");
@@ -726,89 +626,5 @@ mod tests {
         assert!(short.starts_with("..."));
         assert_eq!(short.chars().count(), 43);
         assert!(short.ends_with("document.wesl"));
-    }
-
-    #[test]
-    fn an_opened_file_is_analyzed_in_place_of_the_previous_shader() {
-        let (mut analyzer, mut events) = Analyzer::start(Workspace::Scratch);
-        let mut document = State::new(&Settings::default());
-        document.open(
-            Location::Untitled,
-            "fn f() -> i32 { return 1; }",
-            &mut analyzer,
-            &Settings::default(),
-        );
-
-        let opened = Ok((
-            file::Name::from("/shaders/broken.wgsl"),
-            Arc::new("fn f() -> i32 { return 1.0; }".to_owned()),
-        ));
-        let action = document.update(
-            Message::FileOpened(opened),
-            Instant::now(),
-            &mut analyzer,
-            &Settings::default(),
-        );
-        assert!(matches!(action.instruction, Some(Instruction::Changed)));
-
-        wait_for_an_error(&mut document, &mut analyzer, &mut events);
-    }
-
-    #[test]
-    fn a_closed_document_leaves_its_name_to_the_next_one() {
-        let (mut analyzer, mut events) = Analyzer::start(Workspace::Scratch);
-        let settings = Settings::default();
-        let broken = "fn f() -> i32 { return 1.0; }";
-        let mut closed = State::new(&settings);
-        closed.open(Location::Untitled, broken, &mut analyzer, &settings);
-        wait_for_an_error(&mut closed, &mut analyzer, &mut events);
-
-        closed.close(&mut analyzer, &settings);
-        assert_eq!(closed.content(), "");
-        assert!(!closed.is_dirty());
-        assert_eq!(closed.problems.errors, 0);
-
-        // The analyzer refuses a name still in use, and then reports nothing.
-        let mut next = State::new(&settings);
-        next.open(Location::Untitled, broken, &mut analyzer, &settings);
-        wait_for_an_error(&mut next, &mut analyzer, &mut events);
-    }
-
-    #[test]
-    fn a_file_opened_after_a_read_only_one_can_be_edited() {
-        let (mut analyzer, _events) = Analyzer::start(Workspace::Scratch);
-        let settings = Settings::default();
-        let mut document = State::new(&settings);
-        let typed = Message::Editor(matcha_iced::Event::Editor(matcha_iced::Action::Type('x')));
-
-        let generated = Path::new(".bulin/bulin/package.wesl").unwrap();
-        document.open(Location::Folder(generated), "a", &mut analyzer, &settings);
-        let _ = document.update(typed.clone(), Instant::now(), &mut analyzer, &settings);
-        assert_eq!(document.content(), "a");
-        assert_eq!(document.label(), ".bulin/bulin/package.wesl");
-
-        let file = file::Name::from("/shaders/b.wesl");
-        document.open(Location::File(file), "b", &mut analyzer, &settings);
-        let action = document.update(typed, Instant::now(), &mut analyzer, &settings);
-        assert!(matches!(action.instruction, Some(Instruction::Changed)));
-        assert_eq!(document.content(), "xb");
-        assert!(document.is_dirty());
-        assert_eq!(document.label(), "/shaders/b.wesl");
-    }
-
-    /// Applies the server's events until it reports an error in `document`, for at most 30 s.
-    fn wait_for_an_error(document: &mut State, analyzer: &mut Analyzer, events: &mut Events) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while document.problems.errors == 0 {
-            assert!(Instant::now() < deadline, "no error within 30 s");
-
-            match events.next().now_or_never() {
-                Some(Some(event)) => {
-                    let _ = document.lsp(analyzer, event);
-                }
-                Some(None) => panic!("the server stopped"),
-                None => thread::sleep(Duration::from_millis(10)),
-            }
-        }
     }
 }

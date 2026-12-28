@@ -13,19 +13,16 @@ use matcha_iced::lsp;
 
 use crate::prompt::{Answer, Prompt};
 use crate::{
-    analyzer, core, document, file, folder, layout, menu, project, settings, theme, titlebar,
-    uniforms, viewer,
+    analyzer, core, document, documents, file, folder, layout, menu, project, settings, theme,
+    titlebar, uniforms, viewer,
 };
 use transition::Drain;
-
-/// matcha's default id for the editor, which takes focus back when a modal closes.
-const EDITOR: &str = "matcha-editor";
 
 pub struct Application {
     analyzer: analyzer::Analyzer,
     /// Aborts the running server's event stream when replaced.
     analyzer_events: task::Handle,
-    document: document::State,
+    documents: documents::State,
     uniforms: uniforms::State,
     viewer: viewer::State,
     layout: layout::State,
@@ -63,7 +60,7 @@ pub enum Mode {
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    Document(document::Message),
+    Documents(documents::Message),
     /// Save the document, which Ctrl+S asks for.
     Save,
     Uniforms(uniforms::Message),
@@ -118,8 +115,8 @@ impl Application {
         let (events, analyzer_events) =
             Task::run(events, Message::Analyzer.with(analyzer.generation())).abortable();
         let project = core::Project::untitled();
-        let mut document = document::State::new(&settings);
-        document.open(
+        let mut documents = documents::State::default();
+        documents.open(
             document::Location::Untitled,
             &project.shader,
             &mut analyzer,
@@ -127,7 +124,7 @@ impl Application {
         );
         let uniforms = uniforms::State::new(project.uniforms, project.clock);
         let program = core::Program::project(
-            document.content(),
+            documents.shader(),
             uniforms.uniforms().clone(),
             uniforms.time(),
         );
@@ -137,7 +134,7 @@ impl Application {
         let application = Self {
             analyzer,
             analyzer_events: analyzer_events.abort_on_drop(),
-            document,
+            documents,
             uniforms,
             viewer,
             layout: layout::State::new(),

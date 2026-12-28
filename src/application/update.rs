@@ -1,7 +1,6 @@
 use iced::advanced::widget::operate;
 use iced::advanced::widget::operation::focusable;
 use iced::time::Instant;
-use iced::widget::operation;
 
 use super::transition::{Busy, Step};
 use super::*;
@@ -10,10 +9,10 @@ use crate::action::Action;
 impl Application {
     pub fn update(&mut self, message: Message, now: Instant) -> Task<Message> {
         match message {
-            Message::Document(message) => {
-                let action = self
-                    .document
-                    .update(message, now, &mut self.analyzer, &self.settings);
+            Message::Documents(message) => {
+                let action =
+                    self.documents
+                        .update(message, now, &mut self.analyzer, &self.settings);
                 self.document_updated(action)
             }
             Message::Save => self.save(),
@@ -81,7 +80,7 @@ impl Application {
                     return Task::none();
                 };
                 let action =
-                    state.update(message, &self.document.content(), self.uniforms.uniforms());
+                    state.update(message, &self.documents.shader(), self.uniforms.uniforms());
                 let task = action.task.map(Message::Project);
                 let saved = match action.instruction {
                     Some(project::Instruction::Saved) => true,
@@ -111,7 +110,7 @@ impl Application {
                 let action = state.update(
                     message,
                     now,
-                    &mut self.document,
+                    &mut self.documents,
                     &mut self.analyzer,
                     &self.settings,
                     &mut self.notice,
@@ -169,7 +168,7 @@ impl Application {
                 Task::none()
             }
             Message::CloseModal => match self.modal.take() {
-                Some(_) => operation::focus(EDITOR),
+                Some(_) => self.documents.focus(),
                 None => Task::none(),
             },
             Message::Escape => match self.busy() {
@@ -179,7 +178,7 @@ impl Application {
                     Task::none()
                 }
                 Some(Busy::Dialog | Busy::Draining) | None => match self.modal.take() {
-                    Some(_) => operation::focus(EDITOR),
+                    Some(_) => self.documents.focus(),
                     None => Task::none(),
                 },
             },
@@ -193,9 +192,12 @@ impl Application {
                     }
                     // A press that closes the menu may have focused something else.
                     menu::Message::Close => {
-                        return operate(focusable::count()).then(|count| match count.focused {
-                            Some(_) => Task::none(),
-                            None => operation::focus(EDITOR),
+                        let mut focus = Some(self.documents.focus());
+                        return operate(focusable::count()).then(move |count| {
+                            match count.focused {
+                                Some(_) => Task::none(),
+                                None => focus.take().unwrap_or_else(Task::none),
+                            }
                         });
                     }
                     menu::Message::ToggleInlayHints => {
@@ -213,19 +215,27 @@ impl Application {
                     }
                     // The find bar takes focus as it opens.
                     menu::Message::Find => {
-                        let action = self.document.find(now, &mut self.analyzer);
+                        let action = self
+                            .documents
+                            .with_active(|document| document.find(now, &mut self.analyzer));
                         return self.document_updated(action);
                     }
                     menu::Message::Replace => {
-                        let action = self.document.replace(now, &mut self.analyzer);
+                        let action = self
+                            .documents
+                            .with_active(|document| document.replace(now, &mut self.analyzer));
                         return self.document_updated(action);
                     }
                     menu::Message::Undo => {
-                        let action = self.document.undo(now, &mut self.analyzer);
+                        let action = self
+                            .documents
+                            .with_active(|document| document.undo(now, &mut self.analyzer));
                         self.document_updated(action)
                     }
                     menu::Message::Redo => {
-                        let action = self.document.redo(now, &mut self.analyzer);
+                        let action = self
+                            .documents
+                            .with_active(|document| document.redo(now, &mut self.analyzer));
                         self.document_updated(action)
                     }
                     menu::Message::OpenFile => self.ask(Pending::OpenFile),
@@ -237,7 +247,7 @@ impl Application {
                         if self.refuse() {
                             Task::none()
                         } else {
-                            self.document.save_as().map(Message::Document)
+                            self.documents.save_as().map(Message::Documents)
                         }
                     }
                     // What is unsaved is asked about once the user picked something to open.
@@ -274,7 +284,7 @@ impl Application {
                             state
                                 .save(
                                     project::Target::File,
-                                    self.document.content(),
+                                    self.documents.shader(),
                                     self.uniforms.uniforms().clone(),
                                     self.uniforms.clock(),
                                 )
@@ -291,7 +301,7 @@ impl Application {
                             state
                                 .save(
                                     project::Target::Picked,
-                                    self.document.content(),
+                                    self.documents.shader(),
                                     self.uniforms.uniforms().clone(),
                                     self.uniforms.clock(),
                                 )
@@ -301,7 +311,7 @@ impl Application {
                         }
                     }
                 };
-                Task::batch([operation::focus(EDITOR), task])
+                Task::batch([self.documents.focus(), task])
             }
             Message::Settings(message) => {
                 let Some(Modal::Settings(state)) = &mut self.modal else {
@@ -316,13 +326,13 @@ impl Application {
                     }
                     Some(settings::Instruction::Previewed) => Task::batch([
                         task,
-                        self.document
+                        self.documents
                             .apply(&self.settings, now)
-                            .map(Message::Document),
+                            .map(Message::Documents),
                     ]),
                     Some(settings::Instruction::Close) => {
                         self.modal = None;
-                        Task::batch([task, operation::focus(EDITOR)])
+                        Task::batch([task, self.documents.focus()])
                     }
                     None => task,
                 }
@@ -356,7 +366,6 @@ impl Application {
                 // The analyzer starts before the folder queues its first writes, so their changes
                 // reach it. Until the scan opens the main file, no file is open.
                 let events = self.restart(analyzer::Workspace::Folder(handle.clone()));
-                self.document.close(&mut self.analyzer, &self.settings);
                 self.uniforms = uniforms::State::new(settings.uniforms.clone(), settings.clock);
                 let (state, task) = folder::State::new(handle, self.sessions, settings, locked);
                 self.mode = Mode::Folder(Box::new(state));
@@ -370,8 +379,11 @@ impl Application {
                 if generation != self.analyzer.generation() {
                     return Task::none();
                 }
-                let action = self.document.lsp(&mut self.analyzer, event);
-                self.document_updated(action)
+                let instruction = self.documents.lsp(&mut self.analyzer, event);
+                self.document_updated(Action {
+                    instruction,
+                    task: Task::none(),
+                })
             }
             Message::KeyPressed {
                 key,
@@ -410,9 +422,9 @@ impl Application {
     /// Acts on what a change to the document asks for, returning its task.
     fn document_updated(
         &mut self,
-        action: Action<document::Instruction, document::Message>,
+        action: Action<document::Instruction, documents::Message>,
     ) -> Task<Message> {
-        let task = action.task.map(Message::Document);
+        let task = action.task.map(Message::Documents);
         match action.instruction {
             Some(document::Instruction::Changed) => self.program_changed(),
             Some(document::Instruction::FileSaved(result)) => {
@@ -441,12 +453,14 @@ impl Application {
         // Only folder files save in a folder: the placeholder before the main file opens
         // has nowhere to go.
         if matches!(self.mode, Mode::Folder(_))
-            && !matches!(self.document.location(), document::Location::Folder(_))
+            && !self.documents.active().is_some_and(|(_, document)| {
+                matches!(document.location(), document::Location::Folder(_))
+            })
         {
             return Task::none();
         }
-        let action = self.document.save();
-        let task = action.task.map(Message::Document);
+        let action = self.documents.save();
+        let task = action.task.map(Message::Documents);
         if let Some(document::Save { path, text, base }) = action.instruction
             && let Mode::Folder(state) = &mut self.mode
         {
@@ -466,8 +480,8 @@ impl Application {
         let task = match (prompt, answer) {
             (Prompt::Unsaved { then }, Answer::Save) => match &mut self.mode {
                 Mode::Folder(state) => {
-                    let action = self.document.save();
-                    let mut tasks = vec![action.task.map(Message::Document)];
+                    let action = self.documents.save();
+                    let mut tasks = vec![action.task.map(Message::Documents)];
                     let saved = match action.instruction {
                         Some(document::Save { path, text, base }) => state.save(path, text, base),
                         None => Ok(Task::none()),
@@ -507,15 +521,15 @@ impl Application {
                 Prompt::ChangedOnDisk { path, .. } | Prompt::Conflict { path, .. },
                 Answer::Reload,
             ) => {
-                if let Mode::Folder(state) = &mut self.mode {
-                    state.reload(&path, &mut self.document, &mut self.analyzer);
+                if let Some(document) = self.documents.at_mut(&path) {
+                    document.reload(&mut self.analyzer);
                 }
                 Task::none()
             }
             // Cancel is the choice that loses nothing.
             (Prompt::ChangedOnDisk { path, .. }, Answer::KeepMine | Answer::Cancel) => {
-                if let Mode::Folder(state) = &mut self.mode {
-                    state.keep(&path, &mut self.document);
+                if let Some(document) = self.documents.at_mut(&path) {
+                    document.keep();
                 }
                 Task::none()
             }
@@ -524,16 +538,18 @@ impl Application {
                 Answer::Save | Answer::Discard | Answer::Overwrite | Answer::Delete,
             ) => Task::none(),
             // What the editor holds now, typed after the question too.
-            (Prompt::Conflict { path, .. }, Answer::Overwrite) => match &mut self.mode {
-                Mode::Folder(state) => {
-                    // The user has seen what storage holds, so it isn't asked about again.
-                    state.keep(&path, &mut self.document);
-                    state
-                        .overwrite(path, self.document.content())
-                        .map(Message::Folder)
+            (Prompt::Conflict { path, .. }, Answer::Overwrite) => {
+                match (&mut self.mode, self.documents.at_mut(&path)) {
+                    (Mode::Folder(state), Some(document)) => {
+                        // The user has seen what storage holds, so it isn't asked about again.
+                        document.keep();
+                        state
+                            .overwrite(path, document.content())
+                            .map(Message::Folder)
+                    }
+                    (Mode::Folder(_) | Mode::Project(_), _) => Task::none(),
                 }
-                Mode::Project(_) => Task::none(),
-            },
+            }
             (
                 Prompt::Conflict { .. },
                 Answer::Cancel | Answer::Save | Answer::Discard | Answer::KeepMine | Answer::Delete,
@@ -553,11 +569,11 @@ impl Application {
             ) => Task::none(),
         };
 
-        // The document is checked against what changed on disk while the user answered.
+        // The documents are checked against what changed on disk while the user answered.
         let Mode::Folder(state) = &mut self.mode else {
             return task;
         };
-        let action = state.release(&mut self.document, &mut self.analyzer);
+        let action = state.release(&mut self.documents, &mut self.analyzer);
         match action.instruction {
             Some(folder::Instruction::Ask(prompt)) => self.raise(prompt),
             Some(folder::Instruction::ProgramChanged) => self.program_changed(),
@@ -578,10 +594,10 @@ impl Application {
         }
     }
 
-    /// Restarts the analyzer on `workspace`, returning its events. The document leaves the old
-    /// server first, since an editor can't open on a new client while open on another.
+    /// Restarts the analyzer on `workspace`, returning its events. The documents close,
+    /// since they belong to what the old server analyzed.
     fn restart(&mut self, workspace: analyzer::Workspace) -> Task<Message> {
-        self.document.detach(&mut self.analyzer);
+        self.documents.clear(&mut self.analyzer);
         let events = self.analyzer.restart(workspace);
         let generation = self.analyzer.generation();
         let (events, handle) = Task::run(events, Message::Analyzer.with(generation)).abortable();
@@ -592,9 +608,9 @@ impl Application {
     /// Makes the editor follow the settings and saves them.
     fn settings_changed(&mut self, now: Instant) -> Task<Message> {
         Task::batch([
-            self.document
+            self.documents
                 .apply(&self.settings, now)
-                .map(Message::Document),
+                .map(Message::Documents),
             self.settings_writer
                 .save(&self.settings)
                 .map(Message::SettingsSaved),
@@ -607,7 +623,7 @@ impl Application {
         let uniforms = self.uniforms.uniforms();
         match &mut self.mode {
             Mode::Project(state) => {
-                let text = self.document.content();
+                let text = self.documents.shader();
                 state.text_edited(&text);
                 let program = core::Program::project(text, uniforms.clone(), time);
                 self.viewer.load(&program);
@@ -634,7 +650,7 @@ impl Application {
 
     /// Makes `project`, saved in `file` when it is, what the editor works on.
     pub(super) fn load(&mut self, file: Option<file::Name>, project: core::Project) {
-        self.document.open(
+        self.documents.open(
             document::Location::Untitled,
             &project.shader,
             &mut self.analyzer,

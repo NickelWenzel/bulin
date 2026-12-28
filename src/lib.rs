@@ -5,6 +5,7 @@ mod analyzer;
 mod application;
 mod control;
 mod document;
+mod documents;
 mod explorer;
 mod file;
 mod folder;

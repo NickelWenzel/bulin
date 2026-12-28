@@ -14,8 +14,8 @@ use tempfile::TempDir;
 
 use super::transition::Step;
 use super::{
-    Application, DRAINING, Drain, Message, Modal, Mode, Pending, analyzer, document, folder,
-    uniforms,
+    Application, DRAINING, Drain, Message, Modal, Mode, Pending, analyzer, document, documents,
+    folder, uniforms,
 };
 use crate::core;
 use crate::core::folder::{Change, Entry, Expect, Kind, Path, SETTINGS, Settings};
@@ -89,7 +89,7 @@ impl Driver {
         // be lost without a question.
         if let Mode::Project(state) = &mut self.app.mode {
             let stored = state.is_dirty();
-            state.text_edited(&self.app.document.content());
+            state.text_edited(&self.app.documents.shader());
             assert_eq!(
                 state.is_dirty(),
                 stored,
@@ -225,10 +225,31 @@ impl Driver {
 
     fn type_text(&mut self, text: &str) {
         for character in text.chars() {
-            self.update(Message::Document(document::Message::Editor(
-                matcha_iced::Event::Editor(matcha_iced::Action::Type(character)),
+            self.edit(document::Message::Editor(matcha_iced::Event::Editor(
+                matcha_iced::Action::Type(character),
             )));
         }
+    }
+
+    /// Sends `message` to the active document.
+    fn edit(&mut self, message: document::Message) {
+        let (id, _) = self.app.documents.active().expect("a document is open");
+        self.update(Message::Documents(documents::Message::Document(
+            id, message,
+        )));
+    }
+
+    fn document(&self) -> &document::State {
+        self.app.documents.active().expect("a document is open").1
+    }
+
+    /// The text of the active document, empty when none is open.
+    fn content(&self) -> String {
+        self.app
+            .documents
+            .active()
+            .map(|(_, document)| document.content())
+            .unwrap_or_default()
     }
 
     fn save(&mut self) {
@@ -470,7 +491,7 @@ fn open_folder_set_main_save_recompiles_only_for_relevant_modules() {
 
     driver.enter(&dir);
     assert!(driver.is_folder());
-    assert_eq!(driver.app.document.content(), MAIN);
+    assert_eq!(driver.content(), MAIN);
     assert_eq!(driver.app.viewer.error(), None);
 
     driver.type_text("@");
@@ -484,19 +505,15 @@ fn open_folder_set_main_save_recompiles_only_for_relevant_modules() {
         .expect("saving recompiles")
         .to_owned();
     assert!(error.starts_with("main.wesl"), "{error}");
-    assert!(!driver.app.document.is_dirty());
+    assert!(!driver.document().is_dirty());
 
     let broken = format!("@{MAIN}");
     driver.changes(vec![changed("main.wesl", &broken)]);
-    assert!(!driver.app.document.is_dirty());
+    assert!(!driver.document().is_dirty());
     assert_eq!(driver.app.notice, None);
 
     driver.changes(vec![changed("main.wesl", MAIN)]);
-    assert_eq!(
-        driver.app.document.content(),
-        MAIN,
-        "a clean document reloads"
-    );
+    assert_eq!(driver.content(), MAIN, "a clean document reloads");
     assert_eq!(driver.app.viewer.error(), None);
 
     driver.app.viewer.fail("unchanged".to_owned());
@@ -554,11 +571,11 @@ fn write_queue_order_and_stale_results() {
     };
     assert!(state.in_flight().is_some(), "b's writes are untouched");
     driver.scan(&a, 1);
-    assert_eq!(driver.app.document.content(), "", "a's scan is dropped");
+    assert_eq!(driver.content(), "", "a's scan is dropped");
 
     driver.pump();
     driver.scan(&b, 2);
-    assert_eq!(driver.app.document.content(), MAIN);
+    assert_eq!(driver.content(), MAIN);
 }
 
 #[test]
@@ -580,7 +597,7 @@ fn close_folder_and_open_project_wait_for_the_queue() {
     driver.pump();
     assert!(!driver.is_folder());
     assert!(driver.app.draining.is_none());
-    assert_eq!(driver.app.document.content(), Project::untitled().shader);
+    assert_eq!(driver.content(), Project::untitled().shader);
 
     driver.enter(&dir);
     let json = include_str!("../../assets/test_project.bulin");
@@ -598,10 +615,7 @@ fn close_folder_and_open_project_wait_for_the_queue() {
     );
     driver.pump();
     assert!(matches!(&driver.app.mode, Mode::Project(state) if state.file().is_some()));
-    assert_eq!(
-        driver.app.document.content(),
-        Project::from_json(json).unwrap().shader
-    );
+    assert_eq!(driver.content(), Project::from_json(json).unwrap().shader);
 }
 
 #[test]
@@ -614,17 +628,13 @@ fn open_folder_a_twice_rescans_and_opens_main() {
     driver.pump();
     driver.settings(dir.path());
     assert_eq!(driver.app.sessions, 2);
-    assert_eq!(driver.app.document.content(), "");
+    assert_eq!(driver.content(), "");
 
     driver.scan(&dir, 1);
-    assert_eq!(
-        driver.app.document.content(),
-        "",
-        "the first opening's scan is dropped"
-    );
+    assert_eq!(driver.content(), "", "the first opening's scan is dropped");
     driver.pump();
     driver.scan(&dir, 2);
-    assert_eq!(driver.app.document.content(), MAIN);
+    assert_eq!(driver.content(), MAIN);
     assert_eq!(driver.app.viewer.error(), None);
 }
 
@@ -637,7 +647,7 @@ fn results_of_a_closed_folder_never_reach_a_later_opening() {
     driver.pump();
     assert!(!driver.is_folder());
     driver.scan(&dir, 1);
-    assert_eq!(driver.app.document.content(), Project::untitled().shader);
+    assert_eq!(driver.content(), Project::untitled().shader);
 
     driver.update(Message::Opener(folder::opener::Message::FolderPicked(
         Some(dir.path().to_owned()),
@@ -657,13 +667,9 @@ fn results_of_a_closed_folder_never_reach_a_later_opening() {
     assert!(driver.is_folder());
     driver.pump();
     driver.scan(&dir, 1);
-    assert_eq!(
-        driver.app.document.content(),
-        "",
-        "the first opening's scan is dropped"
-    );
+    assert_eq!(driver.content(), "", "the first opening's scan is dropped");
     driver.scan(&dir, 2);
-    assert_eq!(driver.app.document.content(), MAIN);
+    assert_eq!(driver.content(), MAIN);
 }
 
 #[test]
@@ -709,7 +715,7 @@ fn bulin_dir_removed_while_open_is_regenerated_and_saves_succeed() {
         fs::read_to_string(dir.path().join("main.wesl")).unwrap(),
         format!("// saved\n{MAIN}")
     );
-    assert!(!driver.app.document.is_dirty());
+    assert!(!driver.document().is_dirty());
 }
 
 /// What the folder's write in flight writes, with what it expects.
@@ -730,7 +736,7 @@ fn dirty_project(driver: &mut Driver, dir: &TempDir) -> std::path::PathBuf {
     let file = dir.path().join("project.bulin");
     driver.app.mode = Mode::Project(project::State::new(
         Some(file::Name::from(file.to_str().unwrap())),
-        driver.app.document.content(),
+        driver.content(),
     ));
     driver.type_text("// edited\n");
     file
@@ -741,7 +747,7 @@ fn project_text_edit_asks_and_save_writes_the_project() {
     let dir = tempfile::tempdir().unwrap();
     let mut driver = Driver::new();
     let file = dirty_project(&mut driver, &dir);
-    let edited = driver.app.document.content();
+    let edited = driver.content();
     assert!(driver.app.is_dirty());
 
     driver.update(Message::Menu(menu::Message::NewProject));
@@ -751,7 +757,7 @@ fn project_text_edit_asks_and_save_writes_the_project() {
             then: Pending::NewProject
         })
     ));
-    assert_eq!(driver.app.document.content(), edited);
+    assert_eq!(driver.content(), edited);
 
     driver.answer(Answer::Save);
     assert!(matches!(
@@ -767,7 +773,7 @@ fn project_text_edit_asks_and_save_writes_the_project() {
 
     let saved = Project::from_json(&fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(saved.shader, edited);
-    assert_eq!(driver.app.document.content(), Project::untitled().shader);
+    assert_eq!(driver.content(), Project::untitled().shader);
     assert!(matches!(&driver.app.mode, Mode::Project(state) if state.file().is_none()));
     assert!(driver.app.prompt.is_none());
     assert!(driver.app.draining.is_none());
@@ -786,7 +792,7 @@ fn what_was_typed_while_a_project_was_saved_is_unsaved() {
     let dir = tempfile::tempdir().unwrap();
     let mut driver = Driver::new();
     let file = dirty_project(&mut driver, &dir);
-    let saved = driver.app.document.content();
+    let saved = driver.content();
 
     driver.update(Message::Menu(menu::Message::SaveProject));
     let outputs = driver.outputs();
@@ -800,11 +806,11 @@ fn what_was_typed_while_a_project_was_saved_is_unsaved() {
     assert!(driver.app.is_dirty());
 
     for _ in "// more\n".chars() {
-        driver.update(Message::Document(document::Message::Editor(
-            matcha_iced::Event::Editor(matcha_iced::Action::Backspace),
+        driver.edit(document::Message::Editor(matcha_iced::Event::Editor(
+            matcha_iced::Action::Backspace,
         )));
     }
-    assert_eq!(driver.app.document.content(), saved);
+    assert_eq!(driver.content(), saved);
     assert!(!driver.app.is_dirty(), "the text is the saved one again");
 }
 
@@ -943,12 +949,12 @@ fn a_project_being_saved_refuses_file_actions_silently() {
 fn dirty_file(driver: &mut Driver, dir: &TempDir) -> std::path::PathBuf {
     let file = dir.path().join("shader.wesl");
     fs::write(&file, LIB).unwrap();
-    driver.update(Message::Document(document::Message::FileOpened(Ok((
+    driver.update(Message::Documents(documents::Message::FileOpened(Ok((
         file::Name::from(file.to_str().unwrap()),
         Arc::new(LIB.to_owned()),
     )))));
     driver.type_text("// edited\n");
-    driver.app.mode = Mode::Project(project::State::new(None, driver.app.document.content()));
+    driver.app.mode = Mode::Project(project::State::new(None, driver.content()));
     assert!(driver.app.is_file_dirty());
     assert!(matches!(&driver.app.mode, Mode::Project(state) if !state.is_dirty()));
     file
@@ -994,7 +1000,7 @@ fn a_failed_save_cancels_and_clears_draining() {
     driver.answer(Answer::Save);
     assert!(driver.app.draining.is_some());
     let error = file::Error::Io(Arc::new(std::io::Error::other("disk on fire")));
-    driver.update(Message::Document(document::Message::FileSaved(Err(error))));
+    driver.edit(document::Message::FileSaved(Err(error)));
 
     assert!(!driver.exits());
     assert!(driver.app.draining.is_none());
@@ -1377,7 +1383,7 @@ fn pick_project(driver: &mut Driver, _: &TempDir) {
 fn opened_project(driver: &mut Driver) -> bool {
     let json = include_str!("../../assets/test_project.bulin");
     matches!(&driver.app.mode, Mode::Project(state) if state.file().is_some())
-        && driver.app.document.content() == Project::from_json(json).unwrap().shader
+        && driver.content() == Project::from_json(json).unwrap().shader
 }
 
 /// Whether the app is reading the settings of a folder it opens.
@@ -1393,20 +1399,20 @@ fn each_prompt_with_each_continuation_in_a_project() {
             trigger: |driver, _| driver.update(Message::Menu(menu::Message::NewProject)),
             happened: |driver| {
                 matches!(&driver.app.mode, Mode::Project(state) if state.file().is_none())
-                    && driver.app.document.content() == Project::untitled().shader
+                    && driver.content() == Project::untitled().shader
             },
         },
         Case {
             name: "open file",
             trigger: |driver, _| driver.update(Message::Menu(menu::Message::OpenFile)),
-            happened: |driver| driver.app.document.is_loading(),
+            happened: |driver| driver.app.documents.is_busy(),
         },
         Case {
             name: "new file",
             trigger: |driver, _| driver.update(Message::Menu(menu::Message::NewFile)),
             happened: |driver| {
                 matches!(&driver.app.mode, Mode::Project(state) if state.file().is_some())
-                    && driver.app.document.content() == crate::core::program::DEFAULT_SOURCE
+                    && driver.content() == crate::core::program::DEFAULT_SOURCE
             },
         },
         Case {
@@ -1431,7 +1437,7 @@ fn each_prompt_with_each_continuation_in_a_project() {
             let (dir, next) = (tempfile::tempdir().unwrap(), folder());
             let mut driver = Driver::new();
             let file = dirty_project(&mut driver, &dir);
-            let edited = driver.app.document.content();
+            let edited = driver.content();
             let name = format!("{} after {answer:?}", case.name);
 
             (case.trigger)(&mut driver, &next);
@@ -1453,7 +1459,7 @@ fn each_prompt_with_each_continuation_in_a_project() {
             assert!(driver.app.draining.is_none(), "{name}");
             if answer == Answer::Cancel {
                 assert!(!(case.happened)(&mut driver), "{name}");
-                assert_eq!(driver.app.document.content(), edited, "{name}");
+                assert_eq!(driver.content(), edited, "{name}");
             } else {
                 assert!((case.happened)(&mut driver), "{name}");
             }
@@ -1472,7 +1478,7 @@ fn each_prompt_with_each_continuation_in_a_folder() {
         Case {
             name: "open document",
             trigger: |driver, _| driver.explore(explorer::Message::Open(path("other.wesl"))),
-            happened: |driver| driver.app.document.content() == OTHER,
+            happened: |driver| driver.content() == OTHER,
         },
         Case {
             name: "open folder",
@@ -1523,7 +1529,7 @@ fn each_prompt_with_each_continuation_in_a_folder() {
                 Answer::Cancel => {
                     assert_eq!(disk, MAIN, "{name}");
                     assert!(!(case.happened)(&mut driver), "{name}");
-                    assert!(driver.app.document.is_dirty(), "{name}");
+                    assert!(driver.document().is_dirty(), "{name}");
                 }
                 Answer::Reload | Answer::KeepMine | Answer::Overwrite | Answer::Delete => {
                     unreachable!()
@@ -1539,12 +1545,12 @@ fn a_disk_change_during_a_prompt_is_rechecked_on_close() {
     let mut driver = Driver::new();
     driver.enter(&dir);
     driver.type_text("// edited\n");
-    let edited = driver.app.document.content();
+    let edited = driver.content();
 
     driver.update(Message::Menu(menu::Message::CloseFolder));
     driver.changes(vec![changed("main.wesl", "// theirs\n")]);
-    assert_eq!(driver.app.document.content(), edited);
-    assert_eq!(driver.app.document.base(), Some(MAIN));
+    assert_eq!(driver.content(), edited);
+    assert_eq!(driver.document().base(), Some(MAIN));
     assert!(matches!(driver.app.prompt, Some(Prompt::Unsaved { .. })));
 
     driver.answer(Answer::Cancel);
@@ -1553,11 +1559,11 @@ fn a_disk_change_during_a_prompt_is_rechecked_on_close() {
         Some(Prompt::ChangedOnDisk { deleted: false, .. })
     ));
     driver.changes(vec![changed("main.wesl", "// newest\n")]);
-    assert_eq!(driver.app.document.content(), edited);
+    assert_eq!(driver.content(), edited);
 
     driver.answer(Answer::Reload);
-    assert_eq!(driver.app.document.content(), "// newest\n");
-    assert!(!driver.app.document.is_dirty());
+    assert_eq!(driver.content(), "// newest\n");
+    assert!(!driver.document().is_dirty());
     assert!(driver.app.prompt.is_none());
     assert!(driver.is_folder());
 }
@@ -1568,13 +1574,13 @@ fn keep_mine_makes_the_next_save_overwrite() {
     let mut driver = Driver::new();
     driver.enter(&dir);
     driver.type_text("// edited\n");
-    let edited = driver.app.document.content();
+    let edited = driver.content();
 
     fs::write(dir.path().join("main.wesl"), "// theirs\n").unwrap();
     driver.changes(vec![changed("main.wesl", "// theirs\n")]);
     driver.answer(Answer::KeepMine);
     assert!(driver.app.prompt.is_none());
-    assert_eq!(driver.app.document.content(), edited);
+    assert_eq!(driver.content(), edited);
 
     driver.save();
     driver.pump();
@@ -1583,7 +1589,7 @@ fn keep_mine_makes_the_next_save_overwrite() {
         edited
     );
     assert!(driver.app.prompt.is_none());
-    assert!(!driver.app.document.is_dirty());
+    assert!(!driver.document().is_dirty());
 }
 
 #[test]
@@ -1612,8 +1618,8 @@ fn a_conflict_during_another_prompt_raises_nothing() {
             then: Pending::CloseFolder
         })
     ));
-    assert!(driver.app.document.is_dirty());
-    assert_eq!(driver.app.document.base(), Some(MAIN));
+    assert!(driver.document().is_dirty());
+    assert_eq!(driver.document().base(), Some(MAIN));
 
     driver.answer(Answer::Cancel);
     assert!(matches!(
@@ -1639,7 +1645,7 @@ fn overwrite_writes_the_current_editor_text() {
     driver.type_text("// more\n");
     driver.answer(Answer::Overwrite);
     let write = in_flight(&driver).unwrap();
-    assert_eq!(write.text, driver.app.document.content());
+    assert_eq!(write.text, driver.content());
     assert_eq!(write.text, format!("// edited\n// more\n{MAIN}"));
     assert_eq!(write.expect, crate::core::folder::Expect::Anything);
 
@@ -1648,7 +1654,7 @@ fn overwrite_writes_the_current_editor_text() {
         fs::read_to_string(dir.path().join("main.wesl")).unwrap(),
         write.text
     );
-    assert!(!driver.app.document.is_dirty());
+    assert!(!driver.document().is_dirty());
     assert!(driver.app.prompt.is_none());
 }
 
@@ -1665,7 +1671,7 @@ fn after_a_delete_the_next_save_expects_missing() {
         Some(Prompt::ChangedOnDisk { deleted: true, .. })
     ));
     driver.answer(Answer::KeepMine);
-    assert!(driver.app.document.is_dirty());
+    assert!(driver.document().is_dirty());
 
     driver.save();
     assert_eq!(
@@ -1677,7 +1683,7 @@ fn after_a_delete_the_next_save_expects_missing() {
         fs::read_to_string(dir.path().join("main.wesl")).unwrap(),
         MAIN
     );
-    assert!(!driver.app.document.is_dirty());
+    assert!(!driver.document().is_dirty());
 }
 
 #[test]
@@ -1685,14 +1691,14 @@ fn escape_cancels_a_prompt() {
     let dir = tempfile::tempdir().unwrap();
     let mut driver = Driver::new();
     let _ = dirty_project(&mut driver, &dir);
-    let edited = driver.app.document.content();
+    let edited = driver.content();
     driver.update(Message::Menu(menu::Message::NewProject));
     assert!(driver.app.prompt.is_some());
 
     driver.update(Message::Escape);
 
     assert!(driver.app.prompt.is_none());
-    assert_eq!(driver.app.document.content(), edited);
+    assert_eq!(driver.content(), edited);
     assert!(driver.app.is_dirty());
 }
 
@@ -1736,7 +1742,7 @@ fn a_prompt_refuses_other_file_actions() {
         })
     ));
     assert!(!driver.app.opener.is_busy());
-    assert!(!driver.app.document.is_loading());
+    assert!(!driver.app.documents.is_busy());
 }
 
 const FILE_ACTIONS: [menu::Message; 4] = [
@@ -1757,10 +1763,7 @@ fn a_new_file_replaces_a_clean_project_at_once_and_is_shown() {
     driver.update(Message::Menu(menu::Message::NewFile));
 
     assert!(driver.app.prompt.is_none());
-    assert_eq!(
-        driver.app.document.content(),
-        crate::core::program::DEFAULT_SOURCE
-    );
+    assert_eq!(driver.content(), crate::core::program::DEFAULT_SOURCE);
     assert_eq!(driver.app.viewer.error(), None);
 }
 
@@ -1776,7 +1779,7 @@ fn opening_and_saving_an_untitled_file_show_a_dialog_at_once() {
         driver.update(Message::Menu(action.clone()));
 
         assert!(driver.app.prompt.is_none(), "{action:?}");
-        assert!(driver.app.document.is_loading(), "{action:?}");
+        assert!(driver.app.documents.is_busy(), "{action:?}");
     }
 }
 
@@ -1794,12 +1797,12 @@ fn save_writes_the_open_file_and_save_as_asks_where() {
         fs::read_to_string(&file).unwrap(),
         format!("// edited\n{LIB}")
     );
-    assert!(!driver.app.document.is_dirty());
-    assert!(!driver.app.document.is_loading());
+    assert!(!driver.document().is_dirty());
+    assert!(!driver.app.documents.is_busy());
 
     driver.type_text("// more\n");
     driver.update(Message::Menu(menu::Message::SaveFileAs));
-    assert!(driver.app.document.is_loading());
+    assert!(driver.app.documents.is_busy());
     assert!(driver.app.prompt.is_none(), "saving never asks");
 }
 
@@ -1808,14 +1811,14 @@ fn an_open_dialog_refuses_file_actions_silently() {
     let mut driver = Driver::new();
     driver.update(Message::Menu(menu::Message::OpenFile));
     driver.type_text("// edited\n");
-    let edited = driver.app.document.content();
+    let edited = driver.content();
 
     for action in FILE_ACTIONS {
         driver.update(Message::Menu(action.clone()));
         assert_eq!(driver.task.units(), 1, "{action:?} only returns focus");
         assert!(driver.app.prompt.is_none(), "{action:?}");
         assert_eq!(driver.app.notice, None, "{action:?}");
-        assert_eq!(driver.app.document.content(), edited, "{action:?}");
+        assert_eq!(driver.content(), edited, "{action:?}");
     }
     driver.save();
     assert_eq!(driver.task.units(), 0);
@@ -1826,7 +1829,7 @@ fn a_question_refuses_file_actions_silently() {
     let dir = tempfile::tempdir().unwrap();
     let mut driver = Driver::new();
     let _ = dirty_project(&mut driver, &dir);
-    let edited = driver.app.document.content();
+    let edited = driver.content();
     driver.update(Message::CloseRequested);
 
     for action in FILE_ACTIONS {
@@ -1841,8 +1844,8 @@ fn a_question_refuses_file_actions_silently() {
             "{action:?}"
         );
         assert_eq!(driver.app.notice, None, "{action:?}");
-        assert!(!driver.app.document.is_loading(), "{action:?}");
-        assert_eq!(driver.app.document.content(), edited, "{action:?}");
+        assert!(!driver.app.documents.is_busy(), "{action:?}");
+        assert_eq!(driver.content(), edited, "{action:?}");
     }
 }
 
@@ -1859,7 +1862,7 @@ fn a_folder_being_left_refuses_file_actions_and_says_why() {
         driver.update(Message::Menu(action.clone()));
         assert_eq!(driver.app.notice.as_deref(), Some(DRAINING), "{action:?}");
         assert!(driver.app.prompt.is_none(), "{action:?}");
-        assert!(!driver.app.document.is_loading(), "{action:?}");
+        assert!(!driver.app.documents.is_busy(), "{action:?}");
     }
 
     assert_eq!(driver.pump(), [SETTINGS], "the document isn't written");
@@ -1878,7 +1881,7 @@ fn save_in_a_folder_without_an_open_file_does_nothing() {
 
     assert_eq!(driver.task.units(), 0);
     assert!(state(&driver).in_flight().is_none());
-    assert!(!driver.app.document.is_loading());
+    assert!(!driver.app.documents.is_busy());
     assert_eq!(driver.app.notice, None);
 }
 
@@ -1903,17 +1906,17 @@ fn save_leaves_a_read_only_document_alone() {
 #[test]
 fn undo_and_redo_from_the_menu_update_the_preview() {
     let mut driver = Driver::new();
-    let shader = driver.app.document.content();
+    let shader = driver.content();
     driver.type_text("@");
     assert!(driver.app.viewer.error().is_some());
 
     driver.update(Message::Menu(menu::Message::Undo));
-    assert_eq!(driver.app.document.content(), shader);
+    assert_eq!(driver.content(), shader);
     assert_eq!(driver.app.viewer.error(), None);
     assert!(!driver.app.is_dirty());
 
     driver.update(Message::Menu(menu::Message::Redo));
-    assert_eq!(driver.app.document.content(), format!("@{shader}"));
+    assert_eq!(driver.content(), format!("@{shader}"));
     assert!(driver.app.viewer.error().is_some());
     assert!(driver.app.is_dirty());
 }
@@ -1929,19 +1932,19 @@ fn undo_from_the_menu_leaves_a_read_only_document_alone() {
         driver.update(message);
     }
     assert!(is_at(&driver, package));
-    let before = driver.app.document.content();
+    let before = driver.content();
     // bulin rewrites the open file, which the editor takes in as a change that can be undone.
     driver.update(Message::Uniforms(uniforms::Message::AddTime));
     driver.pump();
     let after = fs::read_to_string(dir.path().join(package)).unwrap();
     driver.changes(vec![changed(package, &after)]);
     assert_ne!(after, before);
-    assert_eq!(driver.app.document.content(), after);
+    assert_eq!(driver.content(), after);
 
     driver.update(Message::Menu(menu::Message::Undo));
 
-    assert_eq!(driver.app.document.content(), after);
-    assert!(!driver.app.document.is_dirty());
+    assert_eq!(driver.content(), after);
+    assert!(!driver.document().is_dirty());
 }
 
 #[test]
@@ -2143,11 +2146,11 @@ fn open_a_type_save_open_b_undo_leaves_b_unchanged() {
     driver.save();
     driver.pump();
     driver.explore(explorer::Message::Open(path("other.wesl")));
-    assert_eq!(driver.app.document.content(), OTHER);
+    assert_eq!(driver.content(), OTHER);
 
     driver.update(Message::Menu(menu::Message::Undo));
-    assert_eq!(driver.app.document.content(), OTHER);
-    assert!(!driver.app.document.is_dirty());
+    assert_eq!(driver.content(), OTHER);
+    assert!(!driver.document().is_dirty());
 }
 
 #[test]
@@ -2248,10 +2251,7 @@ fn project_mode_open_project_goes_through_the_opener() {
     ))));
 
     assert!(matches!(&driver.app.mode, Mode::Project(state) if state.file().is_some()));
-    assert_eq!(
-        driver.app.document.content(),
-        Project::from_json(json).unwrap().shader
-    );
+    assert_eq!(driver.content(), Project::from_json(json).unwrap().shader);
     assert_eq!(driver.app.viewer.error(), None);
 
     driver.update(Message::Opener(folder::opener::Message::ProjectPicked(Ok(
@@ -2291,7 +2291,7 @@ fn a_restart_drops_old_generations_without_panicking() {
     driver.type_text("@");
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let status = driver.app.document.status(&driver.app.analyzer);
+        let status = driver.document().status(&driver.app.analyzer);
         if status.starts_with(|c: char| c.is_ascii_digit()) && !status.starts_with("0 errors") {
             break;
         }
@@ -2340,7 +2340,7 @@ fn state(driver: &Driver) -> &folder::State {
 }
 
 fn is_at(driver: &Driver, file: &str) -> bool {
-    matches!(driver.app.document.location(), document::Location::Folder(at) if *at == path(file))
+    matches!(driver.document().location(), document::Location::Folder(at) if *at == path(file))
 }
 
 #[test]
@@ -2361,9 +2361,9 @@ fn renaming_the_document_moves_it() {
     driver.pump();
 
     assert!(is_at(&driver, "moved.wesl"));
-    assert_eq!(driver.app.document.content(), format!("x{OTHER}"));
-    assert!(driver.app.document.is_dirty());
-    assert_eq!(driver.app.document.label(), "moved.wesl");
+    assert_eq!(driver.content(), format!("x{OTHER}"));
+    assert!(driver.document().is_dirty());
+    assert_eq!(driver.document().label(), "moved.wesl");
     assert!(!dir.path().join("other.wesl").exists());
     assert_eq!(
         fs::read_to_string(dir.path().join("moved.wesl")).unwrap(),
@@ -2388,7 +2388,7 @@ fn a_rename_echo_before_its_completion_doesnt_touch_the_document() {
     assert!(driver.app.prompt.is_none());
     assert_eq!(driver.app.notice, None);
     assert!(is_at(&driver, "other.wesl"));
-    assert!(!driver.app.document.is_dirty());
+    assert!(!driver.document().is_dirty());
 
     driver.pump();
     assert!(is_at(&driver, "moved.wesl"));
@@ -2424,13 +2424,13 @@ fn renaming_a_directory_moves_the_document_inside_it() {
     driver.enter(&dir);
     driver.changes(vec![changed("shaders/noise.wesl", OTHER)]);
     driver.explore(explorer::Message::Open(path("shaders/noise.wesl")));
-    assert_eq!(driver.app.document.content(), OTHER);
+    assert_eq!(driver.content(), OTHER);
 
     rename(&mut driver, "shaders", "effects");
     driver.pump();
 
     assert!(is_at(&driver, "effects/noise.wesl"));
-    assert_eq!(driver.app.document.content(), OTHER);
+    assert_eq!(driver.content(), OTHER);
     assert!(dir.path().join("effects/noise.wesl").exists());
     assert!(!dir.path().join("shaders").exists());
     assert!(driver.app.prompt.is_none());
@@ -2477,10 +2477,7 @@ fn deleting_the_main_file_clears_it() {
         driver.app.viewer.error(),
         Some("This folder has no main file. Set one in the explorer.")
     );
-    assert!(matches!(
-        driver.app.document.location(),
-        document::Location::Untitled
-    ));
+    assert!(driver.app.documents.active().is_none());
     assert!(driver.app.prompt.is_none());
 }
 
@@ -2495,11 +2492,7 @@ fn deleting_the_open_document_closes_it() {
     delete(&mut driver, "other.wesl", Answer::Delete);
     driver.pump();
 
-    assert!(matches!(
-        driver.app.document.location(),
-        document::Location::Untitled
-    ));
-    assert_eq!(driver.app.document.content(), "");
+    assert!(driver.app.documents.active().is_none());
     assert!(!driver.app.is_dirty());
     assert!(driver.app.prompt.is_none());
     assert_eq!(driver.app.viewer.error(), None, "the main file still runs");
