@@ -607,10 +607,12 @@ pub fn find(command: Command, entries: impl Fn(Title) -> Vec<Entry>) -> Option<M
 
 /// The entries of the menu `title`: a project's files and the project itself, or a
 /// folder's. Find and Replace can be used only while the find bar is available, and going back and
-/// forward only while there is a place to go to. The recent folders come before the recent projects.
+/// forward only while there is a place to go to. The main shader can be shown only when
+/// `can_show_main`. The recent folders come before the recent projects.
 pub fn entries(
     title: Title,
     mode: &Mode,
+    can_show_main: bool,
     documents: &documents::State,
     recent: &recent::State,
     settings: &core::Settings,
@@ -722,20 +724,14 @@ pub fn entries(
             ]
         }
         Title::View => vec![
-            match mode {
-                Mode::Project(_) => vec![command(
-                    "&Main Shader",
-                    Command::ShowMain,
-                    Message::ShowMain,
-                )],
-                Mode::Folder(_) => Vec::new(),
-            }
-            .into_iter()
-            .chain([
+            vec![
+                Entry {
+                    message: can_show_main.then_some(Message::ShowMain),
+                    ..command("&Main Shader", Command::ShowMain, Message::ShowMain)
+                },
                 command("&Preview", Command::ShowPreview, Message::ShowPreview),
                 command("&Uniforms", Command::ShowUniforms, Message::ShowUniforms),
-            ])
-            .collect(),
+            ],
             vec![
                 Entry {
                     message: documents.leads(-1).then_some(Message::GoBack),

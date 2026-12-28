@@ -633,6 +633,25 @@ impl State {
         self.open(path, Some(span), documents, analyzer, settings)
     }
 
+    /// The file the preview runs, if one is chosen.
+    pub fn main(&self) -> Option<&Path> {
+        self.settings.main.as_ref()
+    }
+
+    /// Opens the main file to stay, or turns to it when it is open.
+    pub fn show_main(
+        &mut self,
+        documents: &mut documents::State,
+        analyzer: &mut Analyzer,
+        settings: &core::Settings,
+    ) -> Task<Message> {
+        let Some(main) = self.settings.main.clone() else {
+            return Task::none();
+        };
+        self.is_kept = true;
+        self.open(main, None, documents, analyzer, settings)
+    }
+
     /// Opens the folder file `path`, or turns to it when it is open, reading it first unless its text
     /// is known. With a `span` to select, the editor takes focus.
     fn open(
