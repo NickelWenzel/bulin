@@ -1,17 +1,18 @@
 //! The menu bar and its menus.
 
-use std::borrow::Cow;
-
-use iced::widget::{button, column, mouse_area, row, text};
-use iced::{Element, Theme};
+use iced::keyboard::{self, key};
+use iced::widget::{button, column, mouse_area, rich_text, row, span, text};
+use iced::{Element, Event, Fill, Subscription, Theme, event, mouse, window};
 
 use crate::application::Mode;
 use crate::control::popover::popover;
 use crate::control::{icon, item};
 use crate::core;
-use crate::core::settings::Command;
+use crate::core::settings::chord::{Key, Named};
+use crate::core::settings::{Chord, Command};
 use crate::documents;
 use crate::recent::{self, Place};
+use crate::settings::keymap;
 use crate::theme;
 
 /// How wide an open menu is.
@@ -35,6 +36,17 @@ pub enum Message {
     /// Open this menu instead of the one that is open.
     Show(Title),
     Close,
+    /// Close the submenu alone.
+    Back,
+    /// The mouse came over the entry of this menu with this index.
+    Entered(Title, usize),
+    MouseMoved,
+    /// A key was pressed while the menus have the keys.
+    Pressed(Chord),
+    AltPressed,
+    AltReleased,
+    /// Something else was pressed while Alt was held.
+    AltUsed,
     OpenFile,
     NewFile,
     SaveFile,
@@ -70,101 +82,530 @@ pub enum Message {
 
 /// What a menu offers.
 pub struct Entry {
-    label: Cow<'static, str>,
+    label: Label,
+    /// The command that does the same, if there is one.
+    command: Option<Command>,
     /// The keys that do the same, or nothing.
     shortcut: String,
     /// Whether what it toggles is on.
     checked: bool,
     /// What it sends, unless it can't be used now.
     pub message: Option<Message>,
+    /// Whether a line goes above it.
+    starts_group: bool,
 }
 
-/// The menu bar, with the menu `open` below its title. Its titles do nothing unless `enabled`.
-pub fn view<'a>(
-    open: Option<Title>,
-    enabled: bool,
-    mode: &Mode,
-    documents: &documents::State,
-    recent: &recent::State,
-    settings: &core::Settings,
-) -> Element<'a, Message> {
-    let titles = [
-        (Title::File, "File"),
-        (Title::Edit, "Edit"),
-        (Title::View, "View"),
-    ];
-    row(titles.into_iter().map(|(title, label)| {
-        let is_open = open == Some(title) || (open == Some(Title::Recent) && title == Title::File);
-        let anchor = button(text(label))
-            .padding([3, 8])
-            .style(move |theme: &Theme, status| {
-                let status = if is_open {
-                    button::Status::Hovered
-                } else {
-                    status
-                };
-                theme::flat(theme, status)
-            })
-            .on_press_maybe(enabled.then_some(Message::Show(title)));
-        // While a menu is open, moving along the bar opens the others.
-        let anchor: Element<'a, Message> = if open.is_some() && !is_open {
-            mouse_area(anchor).on_enter(Message::Show(title)).into()
-        } else {
-            mouse_area(anchor).into()
-        };
-        let menu = is_open.then(|| {
-            let groups = entries(title, mode, documents, recent, settings);
-            panel(groups, WIDTH, |entry| {
-                let submenu = match entry.message {
-                    Some(Message::Show(submenu)) => Some(submenu),
-                    _ => None,
-                };
-                let entry = mouse_area(view_entry(entry));
-                let Some(submenu) = submenu else {
-                    // Moving to another entry closes the submenu.
-                    return if open == Some(title) {
-                        entry.into()
-                    } else {
-                        entry.on_enter(Message::Show(title)).into()
-                    };
-                };
-                let entries = (open == Some(submenu)).then(|| {
-                    let groups = entries(submenu, mode, documents, recent, settings);
-                    panel(groups, RECENT_WIDTH, view_entry)
-                });
-                let entry = entry.on_enter(Message::Show(submenu));
-                popover(entry, entries, Message::Show(title))
-                    .submenu()
-                    .into()
-            })
+/// What an entry or a menu is called.
+struct Label {
+    text: String,
+    /// Where the letter is that picks it.
+    letter: Option<usize>,
+}
+
+impl Entry {
+    fn is_enabled(&self) -> bool {
+        self.message.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn letter(&self) -> Option<char> {
+        self.label.letter()
+    }
+
+    /// Whether it opens the menu `title`.
+    fn opens(&self, title: Title) -> bool {
+        matches!(self.message, Some(Message::Show(submenu)) if submenu == title)
+    }
+}
+
+/// Which menu is open and where the keys are in it.
+#[derive(Debug, Default)]
+pub struct State {
+    cursor: Option<Cursor>,
+    /// Whether Alt is held and nothing else was pressed since.
+    is_alt_alone: bool,
+}
+
+/// The place in the menus that the keys act on.
+#[derive(Debug, Clone, Copy)]
+struct Cursor {
+    title: Title,
+    /// Whether the menu shows, rather than the keys being on its title.
+    is_open: bool,
+    /// The index of the entry, counted over all groups.
+    entry: Option<usize>,
+    /// Whether the user got here by keys, which shows the letters to press.
+    by_keys: bool,
+    /// Whether the mouse has rested since the last key, so what a menu opens under it isn't picked.
+    is_mouse_resting: bool,
+}
+
+impl Title {
+    /// The menus of the bar, from left to right.
+    pub const BAR: [Self; 3] = [Self::File, Self::Edit, Self::View];
+
+    /// Its name, with `&` before the letter that opens it with Alt.
+    fn label(self) -> &'static str {
+        match self {
+            Self::File => "&File",
+            Self::Edit => "&Edit",
+            Self::View => "&View",
+            Self::Recent => "Open &Recent",
+        }
+    }
+
+    /// The menu it opens from.
+    fn parent(self) -> Option<Self> {
+        match self {
+            Self::File | Self::Edit | Self::View => None,
+            Self::Recent => Some(Self::File),
+        }
+    }
+
+    /// The chord that opens it.
+    pub fn chord(self) -> Chord {
+        let label = Label::new(self.label());
+        let letter = label.letter().expect("invariant: every title has a letter");
+        Chord {
+            after: None,
+            key: Key::Character(letter.to_string()),
+            ctrl: false,
+            shift: false,
+            alt: true,
+            logo: false,
+        }
+    }
+
+    /// The menu of the bar that `chord` opens.
+    pub fn opened_by(chord: &Chord) -> Option<Self> {
+        Self::BAR.into_iter().find(|title| title.chord() == *chord)
+    }
+}
+
+impl Label {
+    /// The label `marked` with `&` before the letter that picks the entry.
+    fn new(marked: &'static str) -> Self {
+        Self {
+            letter: marked.find('&'),
+            text: marked.replacen('&', "", 1),
+        }
+    }
+
+    /// The letter that picks the entry, lowercased.
+    fn letter(&self) -> Option<char> {
+        let letter = self.text[self.letter?..].chars().next()?;
+        Some(letter.to_ascii_lowercase())
+    }
+
+    /// The label, with its letter underlined when `is_marked`.
+    fn view<'a>(self, is_marked: bool) -> text::Rich<'a, (), Message> {
+        let end = self.letter.map(|start| {
+            let letter = self.text[start..].chars().next();
+            start + letter.map_or(0, char::len_utf8)
         });
-        popover(anchor, menu, Message::Close).into()
-    }))
-    .into()
+        let spans: Vec<text::Span<'a, ()>> = match (self.letter, end) {
+            (Some(start), Some(end)) if is_marked => vec![
+                span(self.text[..start].to_owned()),
+                span(self.text[start..end].to_owned()).underline(true),
+                span(self.text[end..].to_owned()),
+            ],
+            _ => vec![span(self.text)],
+        };
+        rich_text(spans)
+            .wrapping(text::Wrapping::None)
+            .ellipsis(text::Ellipsis::Middle)
+    }
 }
 
-/// A menu of `groups` with a line between them, `width` wide, showing each entry as `view` does.
+impl State {
+    /// Whether a menu is open or the keys are on the bar.
+    pub fn is_active(&self) -> bool {
+        self.cursor.is_some()
+    }
+
+    /// Takes in that a key other than Alt was pressed.
+    pub fn key_pressed(&mut self) {
+        self.is_alt_alone = false;
+    }
+
+    /// Opens `title` for the keys, on its first entry.
+    pub fn open(&mut self, title: Title, entries: impl Fn(Title) -> Vec<Entry>) {
+        self.is_alt_alone = false;
+        self.cursor = Some(Cursor {
+            title,
+            is_open: true,
+            entry: entries(title).iter().position(Entry::is_enabled),
+            by_keys: true,
+            is_mouse_resting: true,
+        });
+    }
+
+    /// Puts the keys on the bar.
+    pub fn focus(&mut self) {
+        self.is_alt_alone = false;
+        self.cursor = Some(Cursor {
+            title: Title::File,
+            is_open: false,
+            entry: None,
+            by_keys: true,
+            is_mouse_resting: true,
+        });
+    }
+
+    /// Moves through the menus, whose entries `entries` tells. Returns what the user picked, which
+    /// closes them, or `Close` when they gave up.
+    pub fn update(
+        &mut self,
+        message: Message,
+        entries: impl Fn(Title) -> Vec<Entry>,
+    ) -> Option<Message> {
+        match message {
+            Message::AltPressed => {
+                self.is_alt_alone = true;
+                None
+            }
+            Message::AltUsed => {
+                self.is_alt_alone = false;
+                None
+            }
+            Message::AltReleased => {
+                if !std::mem::take(&mut self.is_alt_alone) {
+                    None
+                } else if self.cursor.take().is_some() {
+                    Some(Message::Close)
+                } else {
+                    self.focus();
+                    None
+                }
+            }
+            Message::MouseMoved => {
+                if let Some(cursor) = &mut self.cursor {
+                    cursor.is_mouse_resting = false;
+                }
+                None
+            }
+            Message::Show(title) => {
+                self.cursor = Some(Cursor {
+                    title,
+                    is_open: true,
+                    entry: None,
+                    by_keys: false,
+                    is_mouse_resting: false,
+                });
+                None
+            }
+            Message::Entered(title, index) => {
+                let cursor = self.cursor.as_mut()?;
+                if cursor.is_mouse_resting {
+                    return None;
+                }
+                (cursor.title, cursor.entry) = (title, Some(index));
+                // The mouse opens a submenu without a click.
+                if let Some(Message::Show(submenu)) = entries(title).get(index)?.message {
+                    (cursor.title, cursor.entry) = (submenu, None);
+                }
+                None
+            }
+            Message::Back => {
+                self.leave(&entries);
+                None
+            }
+            Message::Pressed(chord) => self.pressed(chord, entries),
+            picked => {
+                self.cursor = None;
+                Some(picked)
+            }
+        }
+    }
+
+    fn pressed(&mut self, chord: Chord, entries: impl Fn(Title) -> Vec<Entry>) -> Option<Message> {
+        self.is_alt_alone = false;
+        let cursor = self.cursor.as_mut()?;
+        cursor.by_keys = true;
+        cursor.is_mouse_resting = true;
+        if chord.ctrl || chord.logo {
+            return None;
+        }
+
+        let bar = cursor.title.parent().unwrap_or(cursor.title);
+        let column = Title::BAR.iter().position(|title| *title == bar)?;
+        let list = entries(cursor.title);
+        let enabled: Vec<_> = (0..list.len())
+            .filter(|index| list[*index].is_enabled())
+            .collect();
+        let at = |entry| enabled.iter().position(|index| Some(*index) == entry);
+
+        let picked = match &chord.key {
+            Key::Character(letter) => {
+                let letter = letter.chars().next();
+                if chord.alt || !cursor.is_open {
+                    let mut titles = Title::BAR.into_iter();
+                    if let Some(title) =
+                        titles.find(|title| Label::new(title.label()).letter() == letter)
+                    {
+                        self.open(title, entries);
+                        return None;
+                    }
+                }
+                if !cursor.is_open {
+                    return None;
+                }
+                enabled
+                    .into_iter()
+                    .find(|index| list[*index].label.letter() == letter)?
+            }
+            Key::Named(_) if chord.alt || chord.shift => return None,
+            Key::Named(Named::ArrowLeft) if cursor.title.parent().is_some() => {
+                self.leave(&entries);
+                return None;
+            }
+            Key::Named(named @ (Named::ArrowLeft | Named::ArrowRight)) => {
+                let is_right = *named == Named::ArrowRight;
+                if is_right
+                    && let Some(entry) = cursor.entry
+                    && let Some(Message::Show(submenu)) = list.get(entry)?.message
+                {
+                    self.open(submenu, entries);
+                    return None;
+                }
+                let by = if is_right { 1 } else { Title::BAR.len() - 1 };
+                let title = Title::BAR[(column + by) % Title::BAR.len()];
+                if cursor.is_open {
+                    self.open(title, entries);
+                } else {
+                    cursor.title = title;
+                }
+                return None;
+            }
+            Key::Named(Named::ArrowDown | Named::ArrowUp | Named::Enter | Named::Space)
+                if !cursor.is_open =>
+            {
+                let title = cursor.title;
+                self.open(title, entries);
+                return None;
+            }
+            Key::Named(Named::ArrowDown) => {
+                let next = at(cursor.entry).map_or(0, |at| (at + 1) % enabled.len());
+                cursor.entry = enabled.get(next).copied();
+                return None;
+            }
+            Key::Named(Named::ArrowUp) => {
+                let last = enabled.len().saturating_sub(1);
+                let previous = at(cursor.entry).and_then(|at| at.checked_sub(1));
+                cursor.entry = enabled.get(previous.unwrap_or(last)).copied();
+                return None;
+            }
+            Key::Named(Named::Home) => {
+                cursor.entry = enabled.first().copied();
+                return None;
+            }
+            Key::Named(Named::End) => {
+                cursor.entry = enabled.last().copied();
+                return None;
+            }
+            Key::Named(Named::Enter | Named::Space) => cursor.entry?,
+            // An open menu closes itself.
+            Key::Named(Named::Escape) => {
+                self.cursor = None;
+                return Some(Message::Close);
+            }
+            Key::Named(_) => return None,
+        };
+        match list.into_iter().nth(picked)?.message? {
+            Message::Show(submenu) => {
+                self.open(submenu, entries);
+                None
+            }
+            message => {
+                self.cursor = None;
+                Some(message)
+            }
+        }
+    }
+
+    /// Goes from a submenu back to the entry that opened it.
+    fn leave(&mut self, entries: &impl Fn(Title) -> Vec<Entry>) {
+        if let Some(cursor) = &mut self.cursor
+            && let Some(parent) = cursor.title.parent()
+        {
+            let submenu = cursor.title;
+            cursor.entry = entries(parent)
+                .iter()
+                .position(|entry| entry.opens(submenu));
+            cursor.title = parent;
+        }
+    }
+
+    /// The keys the menus take, and what tells a press of Alt on its own.
+    pub fn subscription(&self) -> Subscription<Message> {
+        let mut subscriptions = Vec::new();
+        // On a Mac, Alt types characters and the menus have no such key.
+        if cfg!(not(target_os = "macos")) {
+            subscriptions.push(event::listen_with(|event, _status, _window| match event {
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(key::Named::Alt),
+                    modifiers,
+                    repeat: false,
+                    ..
+                }) if (modifiers - keyboard::Modifiers::ALT).is_empty() => {
+                    Some(Message::AltPressed)
+                }
+                Event::Keyboard(keyboard::Event::KeyReleased {
+                    key: keyboard::Key::Named(key::Named::Alt),
+                    ..
+                }) => Some(Message::AltReleased),
+                _ => None,
+            }));
+        }
+        if self.is_alt_alone {
+            subscriptions.push(event::listen_with(|event, _status, _window| match event {
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(key::Named::Alt),
+                    ..
+                }) => None,
+                Event::Keyboard(keyboard::Event::KeyPressed { .. })
+                | Event::Mouse(
+                    mouse::Event::ButtonPressed(_) | mouse::Event::WheelScrolled { .. },
+                )
+                | Event::Window(window::Event::Unfocused) => Some(Message::AltUsed),
+                _ => None,
+            }));
+        }
+        let Some(cursor) = self.cursor else {
+            return Subscription::batch(subscriptions);
+        };
+        subscriptions.push(keyboard::listen().filter_map(|event| {
+            let keyboard::Event::KeyPressed {
+                key,
+                physical_key,
+                modifiers,
+                repeat,
+                ..
+            } = event
+            else {
+                return None;
+            };
+            let chord = keymap::chord(&key, physical_key, modifiers)?;
+            // Held down, only the arrows go on.
+            let is_arrow = matches!(
+                chord.key,
+                Key::Named(
+                    Named::ArrowUp | Named::ArrowDown | Named::ArrowLeft | Named::ArrowRight
+                )
+            );
+            (is_arrow || !repeat).then_some(Message::Pressed(chord))
+        }));
+        if !cursor.is_open {
+            // An open menu closes itself.
+            subscriptions.push(event::listen_with(|event, _status, _window| {
+                matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_)))
+                    .then_some(Message::Close)
+            }));
+        }
+        if cursor.is_mouse_resting {
+            subscriptions.push(event::listen_with(|event, _status, _window| {
+                matches!(event, Event::Mouse(mouse::Event::CursorMoved { .. }))
+                    .then_some(Message::MouseMoved)
+            }));
+        }
+        Subscription::batch(subscriptions)
+    }
+
+    /// The menu bar, with the open menu below its title. Its titles do nothing unless `enabled`.
+    pub fn view<'a>(
+        &self,
+        enabled: bool,
+        entries: impl Fn(Title) -> Vec<Entry>,
+    ) -> Element<'a, Message> {
+        let cursor = self.cursor;
+        let open = cursor.filter(|cursor| cursor.is_open);
+        let is_marked = self.is_alt_alone || cursor.is_some_and(|cursor| cursor.by_keys);
+        row(Title::BAR.into_iter().map(|title| {
+            let is_here =
+                |cursor: Cursor| cursor.title == title || cursor.title.parent() == Some(title);
+            let is_current = cursor.is_some_and(is_here);
+            let anchor = button(Label::new(title.label()).view(is_marked && enabled))
+                .padding([3, 8])
+                .style(move |theme: &Theme, status| {
+                    let status = if is_current {
+                        button::Status::Hovered
+                    } else {
+                        status
+                    };
+                    theme::flat(theme, status)
+                })
+                .on_press_maybe(enabled.then_some(Message::Show(title)));
+            // While a menu is open, moving along the bar opens the others.
+            let anchor: Element<'a, Message> = if open.is_some() && !is_current {
+                mouse_area(anchor).on_enter(Message::Show(title)).into()
+            } else {
+                mouse_area(anchor).into()
+            };
+            let menu = open.filter(|cursor| is_here(*cursor)).map(|cursor| {
+                panel(title, entries(title), WIDTH, cursor, |entry| {
+                    let submenu = match entry.message {
+                        Some(Message::Show(submenu)) => submenu,
+                        _ => return None,
+                    };
+                    let panel = (cursor.title == submenu)
+                        .then(|| panel(submenu, entries(submenu), RECENT_WIDTH, cursor, |_| None));
+                    Some(panel)
+                })
+            });
+            popover(anchor, menu, Message::Close).into()
+        }))
+        .into()
+    }
+}
+
+/// The menu `title` with a line between its groups, `width` wide. `submenu` tells whether an entry
+/// opens another menu, and that menu while it is open.
 fn panel<'a>(
-    groups: Vec<Vec<Entry>>,
+    title: Title,
+    entries: Vec<Entry>,
     width: f32,
-    view: impl Fn(Entry) -> Element<'a, Message>,
+    cursor: Cursor,
+    submenu: impl Fn(&Entry) -> Option<Option<Element<'a, Message>>>,
 ) -> Element<'a, Message> {
     let mut rows = Vec::new();
-    for group in groups {
-        if !rows.is_empty() {
+    for (index, entry) in entries.into_iter().enumerate() {
+        if entry.starts_group && index > 0 {
             rows.push(item::separator());
         }
-        rows.extend(group.into_iter().map(&view));
+        let submenu = submenu(&entry);
+        let is_selected = if cursor.title == title {
+            cursor.entry == Some(index)
+        } else {
+            entry.opens(cursor.title)
+        };
+        let label = entry.label.view(cursor.by_keys).width(Fill);
+        let mark = entry.checked.then_some(icon::CHECK);
+        let row = item::selectable(
+            mark,
+            label.into(),
+            entry.shortcut,
+            entry.message,
+            Some(is_selected),
+        );
+        let row = mouse_area(row).on_enter(Message::Entered(title, index));
+        rows.push(match submenu {
+            Some(panel) => popover(row, panel, Message::Back).submenu().into(),
+            None => row.into(),
+        });
     }
     column(rows).width(width).padding(4).into()
 }
 
-fn view_entry<'a>(entry: Entry) -> Element<'a, Message> {
-    let mark = entry.checked.then_some(icon::CHECK);
-    item::item(mark, entry.label, entry.shortcut, entry.message)
+/// What `command` does as an entry of the menus, unless they don't offer it now.
+pub fn find(command: Command, entries: impl Fn(Title) -> Vec<Entry>) -> Option<Message> {
+    Title::BAR
+        .into_iter()
+        .flat_map(entries)
+        .find(|entry| entry.command == Some(command))?
+        .message
 }
 
-/// The groups of entries in the menu `title`: a project's files and the project itself, or a
+/// The entries of the menu `title`: a project's files and the project itself, or a
 /// folder's. Find and Replace can be used only while the find bar is available, and going back and
 /// forward only while there is a place to go to. The recent folders come before the recent projects.
 pub fn entries(
@@ -173,15 +614,18 @@ pub fn entries(
     documents: &documents::State,
     recent: &recent::State,
     settings: &core::Settings,
-) -> Vec<Vec<Entry>> {
+) -> Vec<Entry> {
     let entry = |label: &'static str, shortcut: &str, message| Entry {
-        label: label.into(),
+        label: Label::new(label),
+        command: None,
         shortcut: shortcut.to_owned(),
         checked: false,
         message: Some(message),
+        starts_group: false,
     };
     let command = |label: &'static str, command, message| Entry {
-        label: label.into(),
+        label: Label::new(label),
+        command: Some(command),
         shortcut: settings
             .keybindings
             .chords(command)
@@ -190,47 +634,60 @@ pub fn entries(
             .unwrap_or_default(),
         checked: false,
         message: Some(message),
+        starts_group: false,
     };
 
+    let open_recent = command(Title::Recent.label(), Command::OpenRecent, Message::Close);
     let open_recent = Entry {
         message: (!recent.places().is_empty()).then_some(Message::Show(Title::Recent)),
-        ..entry("Open Recent", "›", Message::Close)
+        shortcut: format!("{}  ›", open_recent.shortcut),
+        ..open_recent
     };
 
-    match title {
+    let groups = match title {
         Title::File => match mode {
             Mode::Project(_) => vec![
                 vec![
-                    entry("New File", "", Message::NewFile),
-                    entry("Open File…", "", Message::OpenFile),
-                    entry("Save File", "Ctrl+S", Message::SaveFile),
-                    entry("Save File As…", "", Message::SaveFileAs),
-                    command("Close Tab", Command::CloseTab, Message::CloseTab),
+                    command("&New File", Command::NewFile, Message::NewFile),
+                    command("&Open File…", Command::OpenFile, Message::OpenFile),
+                    entry("&Save File", "Ctrl+S", Message::SaveFile),
+                    command("Save File &As…", Command::SaveFileAs, Message::SaveFileAs),
+                    command("&Close Tab", Command::CloseTab, Message::CloseTab),
                 ],
                 vec![
-                    entry("New Project", "", Message::NewProject),
-                    entry("Open Project…", "", Message::OpenProject),
-                    entry("Save Project", "", Message::SaveProject),
-                    entry("Save Project As…", "", Message::SaveProjectAs),
+                    command("New &Project", Command::NewProject, Message::NewProject),
+                    command("Open Projec&t…", Command::OpenProject, Message::OpenProject),
+                    command("Sa&ve Project", Command::SaveProject, Message::SaveProject),
+                    command(
+                        "Save Pro&ject As…",
+                        Command::SaveProjectAs,
+                        Message::SaveProjectAs,
+                    ),
                 ],
-                vec![entry("Open Folder…", "", Message::OpenFolder), open_recent],
+                vec![
+                    command("Open &Folder…", Command::OpenFolder, Message::OpenFolder),
+                    open_recent,
+                ],
             ],
             Mode::Folder(_) => vec![
                 vec![
-                    entry("Save", "Ctrl+S", Message::SaveFile),
-                    command("Close Tab", Command::CloseTab, Message::CloseTab),
+                    entry("&Save", "Ctrl+S", Message::SaveFile),
+                    command("&Close Tab", Command::CloseTab, Message::CloseTab),
                 ],
                 vec![
-                    entry("Open Folder…", "", Message::OpenFolder),
-                    entry("Open Project…", "", Message::OpenProject),
+                    command("Open &Folder…", Command::OpenFolder, Message::OpenFolder),
+                    command("Open Projec&t…", Command::OpenProject, Message::OpenProject),
                     open_recent,
-                    entry("Close Folder", "", Message::CloseFolder),
+                    command("C&lose Folder", Command::CloseFolder, Message::CloseFolder),
                 ],
             ],
         },
         Title::Recent => {
             let open = |place: &Place| Entry {
-                label: place.label().into(),
+                label: Label {
+                    text: place.label(),
+                    letter: None,
+                },
                 ..entry("", "", Message::OpenRecent(place.clone()))
             };
             let (folders, projects): (Vec<_>, Vec<_>) = recent
@@ -242,7 +699,7 @@ pub fn entries(
                 .filter(|places| !places.is_empty())
                 .map(|places| places.into_iter().map(open).collect())
                 .chain([vec![entry(
-                    "Clear Recently Opened",
+                    "&Clear Recently Opened",
                     "",
                     Message::ClearRecent,
                 )]])
@@ -255,46 +712,50 @@ pub fn entries(
             };
             vec![
                 vec![
-                    command("Undo", Command::Undo, Message::Undo),
-                    command("Redo", Command::Redo, Message::Redo),
+                    command("&Undo", Command::Undo, Message::Undo),
+                    command("&Redo", Command::Redo, Message::Redo),
                 ],
                 vec![
-                    find("Find", "Ctrl+F", Message::Find),
-                    find("Replace", "Ctrl+H", Message::Replace),
+                    find("&Find", "Ctrl+F", Message::Find),
+                    find("R&eplace", "Ctrl+H", Message::Replace),
                 ],
             ]
         }
         Title::View => vec![
             match mode {
-                Mode::Project(_) => vec![entry("Main Shader", "", Message::ShowMain)],
+                Mode::Project(_) => vec![command(
+                    "&Main Shader",
+                    Command::ShowMain,
+                    Message::ShowMain,
+                )],
                 Mode::Folder(_) => Vec::new(),
             }
             .into_iter()
             .chain([
-                command("Preview", Command::ShowPreview, Message::ShowPreview),
-                command("Uniforms", Command::ShowUniforms, Message::ShowUniforms),
+                command("&Preview", Command::ShowPreview, Message::ShowPreview),
+                command("&Uniforms", Command::ShowUniforms, Message::ShowUniforms),
             ])
             .collect(),
             vec![
                 Entry {
                     message: documents.leads(-1).then_some(Message::GoBack),
-                    ..command("Go Back", Command::GoBack, Message::GoBack)
+                    ..command("Go &Back", Command::GoBack, Message::GoBack)
                 },
                 Entry {
                     message: documents.leads(1).then_some(Message::GoForward),
-                    ..command("Go Forward", Command::GoForward, Message::GoForward)
+                    ..command("Go &Forward", Command::GoForward, Message::GoForward)
                 },
             ],
             vec![
-                command("Next Tab", Command::NextTab, Message::NextTab),
-                command("Previous Tab", Command::PreviousTab, Message::PreviousTab),
+                command("&Next Tab", Command::NextTab, Message::NextTab),
+                command("P&revious Tab", Command::PreviousTab, Message::PreviousTab),
                 command(
-                    "Move Tab to Next Pane",
+                    "Move &Tab to Next Pane",
                     Command::MoveTabRight,
                     Message::MoveTabRight,
                 ),
                 command(
-                    "Move Tab to Previous Pane",
+                    "Move Tab t&o Previous Pane",
                     Command::MoveTabLeft,
                     Message::MoveTabLeft,
                 ),
@@ -303,7 +764,7 @@ pub fn entries(
                 Entry {
                     checked: settings.editor.inlay_hints,
                     ..command(
-                        "Inlay Hints",
+                        "&Inlay Hints",
                         Command::ToggleInlayHints,
                         Message::ToggleInlayHints,
                     )
@@ -311,13 +772,27 @@ pub fn entries(
                 Entry {
                     checked: settings.editor.render_whitespace,
                     ..command(
-                        "Whitespace",
+                        "&Whitespace",
                         Command::ToggleWhitespace,
                         Message::ToggleWhitespace,
                     )
                 },
             ],
-            vec![entry("Settings…", "", Message::Settings)],
+            vec![command(
+                "&Settings…",
+                Command::OpenSettings,
+                Message::Settings,
+            )],
         ],
-    }
+    };
+    groups
+        .into_iter()
+        .flat_map(|group: Vec<Entry>| {
+            let entries = group.into_iter().enumerate();
+            entries.map(|(index, entry)| Entry {
+                starts_group: index == 0,
+                ..entry
+            })
+        })
+        .collect()
 }

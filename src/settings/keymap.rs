@@ -6,6 +6,7 @@ use matcha_iced::keymap;
 
 use crate::core::settings;
 use crate::core::settings::chord;
+use crate::menu;
 
 /// The chord a press of `key` makes, or `None` for a lone modifier or a key no shortcut uses.
 ///
@@ -60,6 +61,7 @@ pub fn chord(key: &Key, physical: key::Physical, modifiers: Modifiers) -> Option
     };
 
     Some(settings::Chord {
+        after: None,
         key,
         ctrl: modifiers.control(),
         shift: modifiers.shift(),
@@ -124,17 +126,34 @@ pub fn matcha(chord: &settings::Chord) -> Vec<keymap::Chord> {
 
 /// The editor's key overrides for `keybindings`, in the order a `Keymap` takes them.
 ///
-/// The chords of bulin's own commands and the editor defaults no longer in force are unbound, so the editor
-/// leaves those presses to bulin. The editor commands' chords are bound after them, so a chord
+/// The chords of bulin's own commands and menus and the editor defaults no longer in force are
+/// unbound, so the editor leaves those presses to bulin. The editor commands' chords are bound after them, so a chord
 /// taken from one command by another ends up on the new one.
 pub fn overrides(keybindings: &settings::Keybindings) -> Vec<(keymap::Chord, Option<Action>)> {
-    let mut unbound = Vec::new();
+    // With Alt held the editor would type the letter.
+    let mut unbound: Vec<_> = menu::Title::BAR
+        .into_iter()
+        .map(menu::Title::chord)
+        .collect();
     let mut bound = Vec::new();
 
     for command in settings::Command::ALL {
         let chords = keybindings.chords(command);
         let action = match command {
-            settings::Command::ToggleInlayHints
+            settings::Command::NewFile
+            | settings::Command::OpenFile
+            | settings::Command::SaveFileAs
+            | settings::Command::NewProject
+            | settings::Command::OpenProject
+            | settings::Command::SaveProject
+            | settings::Command::SaveProjectAs
+            | settings::Command::OpenFolder
+            | settings::Command::CloseFolder
+            | settings::Command::OpenRecent
+            | settings::Command::ShowMain
+            | settings::Command::OpenSettings
+            | settings::Command::FocusMenuBar
+            | settings::Command::ToggleInlayHints
             | settings::Command::ToggleWhitespace
             | settings::Command::CloseTab
             | settings::Command::NextTab
@@ -154,7 +173,7 @@ pub fn overrides(keybindings: &settings::Keybindings) -> Vec<(keymap::Chord, Opt
             | settings::Command::FocusPane9
             | settings::Command::ShowPreview
             | settings::Command::ShowUniforms => {
-                unbound.extend(chords);
+                unbound.extend(chords.iter().map(settings::Chord::first).cloned());
                 continue;
             }
             settings::Command::Undo => Action::Undo,

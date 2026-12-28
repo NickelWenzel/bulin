@@ -17,14 +17,27 @@ pub fn item<'a, Message: Clone + 'a>(
     shortcut: String,
     message: Option<Message>,
 ) -> Element<'a, Message> {
+    let label = text(label)
+        .width(Fill)
+        .wrapping(text::Wrapping::None)
+        .ellipsis(text::Ellipsis::Middle);
+    selectable(mark, label.into(), shortcut, message, None)
+}
+
+/// An [`item`] that is highlighted when `is_selected` says so, or while the cursor is over it when
+/// that is `None`.
+pub fn selectable<'a, Message: Clone + 'a>(
+    mark: Option<char>,
+    label: Element<'a, Message>,
+    shortcut: String,
+    message: Option<Message>,
+    is_selected: Option<bool>,
+) -> Element<'a, Message> {
     let alpha = if message.is_some() { 0.7 } else { 0.4 };
     button(
         row![
             container(mark.map(icon)).width(MARK),
-            text(label)
-                .width(Fill)
-                .wrapping(text::Wrapping::None)
-                .ellipsis(text::Ellipsis::Middle),
+            label,
             text(shortcut)
                 .size(theme::SMALL)
                 .style(move |theme: &Theme| text::Style {
@@ -34,13 +47,18 @@ pub fn item<'a, Message: Clone + 'a>(
         .align_y(Center),
     )
     .padding([3, 8])
-    .style(|theme: &Theme, status| {
+    .style(move |theme: &Theme, status| {
         let palette = theme.palette();
         let text = palette.background.base.text;
         let style = button::Style {
             text_color: text,
             border: border::rounded(theme::RADIUS),
             ..button::Style::default()
+        };
+        let status = match (status, is_selected) {
+            (button::Status::Disabled, _) | (_, None) => status,
+            (_, Some(true)) => button::Status::Hovered,
+            (_, Some(false)) => button::Status::Active,
         };
         match status {
             button::Status::Active => style,

@@ -1,4 +1,5 @@
-//! Chords: a key with the modifiers held, written VS Code style as `ctrl+alt+w`.
+//! Chords: a key with the modifiers held, written VS Code style as `ctrl+alt+w`. One may have to
+//! follow another, as in `ctrl+k ctrl+o`.
 
 use std::fmt;
 use std::str::FromStr;
@@ -9,6 +10,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 #[serde(try_from = "String", into = "String")]
 pub struct Chord {
+    /// The chord to press before this one.
+    pub after: Option<Box<Chord>>,
     pub key: Key,
     pub ctrl: bool,
     pub shift: bool,
@@ -66,6 +69,8 @@ pub enum Error {
     ExtraKey(String),
     #[error("`{0}` names a modifier twice")]
     RepeatedModifier(String),
+    #[error("`{0}` has more than two chords")]
+    ExtraChord(String),
     #[error("`{0}` is not a key")]
     UnknownKey(String),
 }
@@ -169,6 +174,10 @@ impl Chord {
     /// Whether the chord can be bound, and why not. Without Ctrl, Alt or Meta only a function
     /// key leaves typing and editing alone.
     pub fn check(&self) -> Result<(), Refusal> {
+        // Whatever follows is pressed while nothing is typed.
+        if let Some(first) = &self.after {
+            return first.check();
+        }
         if RESERVED.contains(&self.to_string().as_str()) {
             return Err(Refusal::Reserved(self.clone()));
         }
@@ -181,8 +190,20 @@ impl Chord {
 }
 
 impl Chord {
+    /// What is pressed first.
+    pub fn first(&self) -> &Self {
+        self.after.as_deref().unwrap_or(self)
+    }
+
     /// The chord as menus write it, such as `Ctrl+Alt+W`.
     pub fn label(&self) -> String {
+        if let Some(first) = &self.after {
+            let second = Self {
+                after: None,
+                ..self.clone()
+            };
+            return format!("{} {}", first.label(), second.label());
+        }
         self.to_string()
             .split('+')
             .map(|part| {
@@ -208,6 +229,9 @@ impl Chord {
 
 impl fmt::Display for Chord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(first) = &self.after {
+            write!(f, "{first} ")?;
+        }
         for (held, name) in [
             (self.ctrl, "ctrl+"),
             (self.shift, "shift+"),
@@ -230,7 +254,19 @@ impl FromStr for Chord {
     type Err = Error;
 
     fn from_str(text: &str) -> Result<Self, Error> {
-        let lowered = text.to_ascii_lowercase();
+        if let Some((first, second)) = text.trim().split_once(char::is_whitespace) {
+            let first: Self = first.parse()?;
+            let second: Self = second.parse()?;
+            if second.after.is_some() {
+                return Err(Error::ExtraChord(text.to_owned()));
+            }
+            return Ok(Self {
+                after: Some(Box::new(first)),
+                ..second
+            });
+        }
+
+        let lowered = text.trim().to_ascii_lowercase();
         let mut chord_key = None;
         let mut modifiers = [false; 4];
         for part in lowered.split('+') {
@@ -251,6 +287,7 @@ impl FromStr for Chord {
         }
         let [ctrl, shift, alt, logo] = modifiers;
         Ok(Self {
+            after: None,
             key: chord_key.ok_or_else(|| Error::MissingKey(text.to_owned()))?,
             ctrl,
             shift,
@@ -377,5 +414,24 @@ mod tests {
         );
         assert_eq!(chord("f5").check(), Ok(()));
         assert_eq!(chord("ctrl+alt+w").check(), Ok(()));
+    }
+
+    #[test]
+    fn a_chord_may_follow_another() {
+        let chord: Chord = "Ctrl+K  ctrl+o".parse().unwrap();
+
+        assert_eq!(chord.to_string(), "ctrl+k ctrl+o");
+        assert_eq!(chord.label(), "Ctrl+K Ctrl+O");
+        assert_eq!(chord.first(), &"ctrl+k".parse().unwrap());
+        assert_eq!(chord.check(), Ok(()));
+        assert_eq!("ctrl+k f".parse::<Chord>().unwrap().check(), Ok(()));
+        assert!(matches!(
+            "k f".parse::<Chord>().unwrap().check(),
+            Err(Refusal::Typing(_))
+        ));
+        assert!(matches!(
+            "ctrl+k f g".parse::<Chord>(),
+            Err(Error::ExtraChord(_))
+        ));
     }
 }

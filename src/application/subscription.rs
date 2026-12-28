@@ -1,5 +1,5 @@
 use iced::keyboard::key;
-use iced::{Event, Subscription, event, window};
+use iced::{Event, Subscription, event, mouse, window};
 
 use super::*;
 
@@ -35,9 +35,13 @@ impl Application {
         });
 
         // The editor captures keys while it holds focus, so whether one was captured is ignored.
+        // With Shift or Alt it is another shortcut.
         let save = event::listen_with(|event, _status, _window| match event {
             Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
-                if modifiers.command() && key.as_ref() == keyboard::Key::Character("s") =>
+                if modifiers.command()
+                    && !modifiers.shift()
+                    && !modifiers.alt()
+                    && key.as_ref() == keyboard::Key::Character("s") =>
             {
                 Some(Message::Save)
             }
@@ -58,6 +62,24 @@ impl Application {
             }),
             _ => None,
         });
+        // An open menu takes the keys itself.
+        let shortcuts = if self.menu.is_active() {
+            Subscription::none()
+        } else {
+            shortcuts
+        };
+        let chord = if self.chord.is_some() {
+            event::listen_with(|event, _status, _window| {
+                matches!(
+                    event,
+                    Event::Mouse(mouse::Event::ButtonPressed(_))
+                        | Event::Window(window::Event::Unfocused)
+                )
+                .then_some(Message::ChordDropped)
+            })
+        } else {
+            Subscription::none()
+        };
         let folder = match &self.mode {
             Mode::Folder(state) => state.subscription().map(Message::Folder),
             Mode::Project(_) => Subscription::none(),
@@ -81,6 +103,8 @@ impl Application {
             unload_warning,
             escape,
             shortcuts,
+            chord,
+            self.menu.subscription().map(Message::Menu),
             self.titlebar.subscription().map(Message::Titlebar),
             window::close_requests().map(|_| Message::CloseRequested),
         ])

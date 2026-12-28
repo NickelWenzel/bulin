@@ -94,7 +94,7 @@ impl Application {
 
     /// Whether a menu, a modal, a question or a dialog is in front of the panes.
     pub(super) fn is_covered(&self) -> bool {
-        self.menu.is_some()
+        self.menu.is_active()
             || self.modal.is_some()
             || matches!(self.busy(), Some(Busy::Prompt | Busy::Dialog))
     }

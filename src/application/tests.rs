@@ -2479,7 +2479,7 @@ fn settings_and_find_from_the_menu_dont_return_focus_to_the_editor() {
     for action in [menu::Message::Find, menu::Message::Replace] {
         driver.update(Message::Menu(menu::Message::Show(menu::Title::Edit)));
         driver.update(Message::Menu(action.clone()));
-        assert!(driver.app.menu.is_none(), "{action:?}");
+        assert!(!driver.app.menu.is_active(), "{action:?}");
         assert_eq!(driver.task.units(), 1, "{action:?} focuses the find bar");
     }
 }
@@ -2525,6 +2525,13 @@ fn ctrl_s_saves_even_when_the_editor_takes_the_key() {
     assert_eq!(saves(&driver, "s", Modifiers::COMMAND), 1);
     assert_eq!(saves(&driver, "s", Modifiers::empty()), 0);
     assert_eq!(saves(&driver, "d", Modifiers::COMMAND), 0);
+    for held in [Modifiers::SHIFT, Modifiers::ALT] {
+        assert_eq!(
+            saves(&driver, "s", Modifiers::COMMAND | held),
+            0,
+            "{held:?}"
+        );
+    }
 
     driver.update(Message::Menu(menu::Message::Settings));
     assert_eq!(saves(&driver, "s", Modifiers::COMMAND), 1);
@@ -2583,16 +2590,7 @@ fn the_explorer_takes_the_arrow_keys_only_while_nothing_covers_it() {
 fn offered(driver: &Driver) -> Vec<String> {
     [menu::Title::File, menu::Title::Edit, menu::Title::View]
         .into_iter()
-        .flat_map(|title| {
-            menu::entries(
-                title,
-                &driver.app.mode,
-                &driver.app.documents,
-                &driver.app.recent,
-                &driver.app.settings,
-            )
-        })
-        .flatten()
+        .flat_map(|title| driver.app.entries(title))
         .filter_map(|entry| entry.message)
         .map(|message| format!("{message:?}"))
         .collect()
@@ -3392,4 +3390,209 @@ fn tabs_that_arrive_after_the_folder_was_left_or_edited_lose_nothing() {
         driver.update(message);
     }
     assert_eq!(open_files(&driver), ["New file"]);
+}
+
+/// Presses the keys of `chords`, one after another, as no widget took them.
+fn type_keys(driver: &mut Driver, chords: &str) {
+    for chord in chords.split(' ') {
+        let mut modifiers = Modifiers::empty();
+        let (held, name) = chord.rsplit_once('+').unwrap_or(("", chord));
+        for modifier in held.split('+') {
+            modifiers |= match modifier {
+                "ctrl" => Modifiers::CTRL,
+                "shift" => Modifiers::SHIFT,
+                "alt" => Modifiers::ALT,
+                _ => Modifiers::empty(),
+            };
+        }
+        let key = match name {
+            "up" => Key::Named(key::Named::ArrowUp),
+            "down" => Key::Named(key::Named::ArrowDown),
+            "left" => Key::Named(key::Named::ArrowLeft),
+            "right" => Key::Named(key::Named::ArrowRight),
+            "end" => Key::Named(key::Named::End),
+            "enter" => Key::Named(key::Named::Enter),
+            "escape" => Key::Named(key::Named::Escape),
+            "f10" => Key::Named(key::Named::F10),
+            letter => Key::Character(letter.into()),
+        };
+        let physical = key::Physical::Unidentified(key::NativeCode::Unidentified);
+        // An open menu takes the keys in place of the shortcuts.
+        let message = if driver.app.menu.is_active() {
+            let chord = settings::keymap::chord(&key, physical, modifiers).unwrap();
+            Message::Menu(menu::Message::Pressed(chord))
+        } else {
+            Message::KeyPressed {
+                key,
+                physical,
+                modifiers,
+            }
+        };
+        driver.update(message);
+    }
+}
+
+/// Closes the dialog that asks for a folder without picking one.
+fn cancel_opening(driver: &mut Driver) {
+    let nothing = folder::opener::Message::FolderPicked(None);
+    driver.update(Message::Opener(nothing));
+    assert!(!driver.app.opener.is_busy());
+}
+
+/// Presses and releases Alt.
+fn tap_alt(driver: &mut Driver) {
+    // Everything that listens hears the key, in any order.
+    let alt = Key::Named(key::Named::Alt);
+    let mut messages = press(driver, alt, Modifiers::ALT, event::Status::Ignored);
+    messages.sort_by_key(|message| !matches!(message, Message::Menu(_)));
+    for message in messages {
+        driver.update(message);
+    }
+    driver.update(Message::Menu(menu::Message::AltReleased));
+}
+
+#[test]
+fn the_menus_are_walked_and_used_by_keys() {
+    let settings = |driver: &Driver| driver.app.modal.is_some();
+    for (keys, expected) in [
+        ("alt+v s", true),
+        ("alt+v up enter", true),
+        ("alt+v end enter", true),
+        ("alt+f left enter", false),
+        ("alt+f left end enter", true),
+        ("alt+e right s", true),
+        ("alt+f alt+v s", true),
+        ("f10 v s", true),
+        ("f10 left down up enter", true),
+        ("f10 left enter up enter", true),
+        ("alt+f s", false),
+        ("alt+v ctrl+s", false),
+        ("alt+v escape s", false),
+        ("f10 f10 v s", false),
+    ] {
+        let mut driver = Driver::new();
+        type_keys(&mut driver, keys);
+        assert_eq!(settings(&driver), expected, "{keys}");
+        assert_eq!(
+            driver.app.menu.is_active(),
+            keys == "alt+v ctrl+s",
+            "{keys}"
+        );
+    }
+}
+
+#[test]
+fn alt_on_its_own_puts_the_keys_on_the_bar_and_takes_them_off() {
+    let mut driver = Driver::new();
+    tap_alt(&mut driver);
+    assert!(driver.app.menu.is_active());
+    tap_alt(&mut driver);
+    assert!(!driver.app.menu.is_active());
+
+    driver.update(Message::Menu(menu::Message::AltPressed));
+    driver.update(Message::Menu(menu::Message::AltUsed));
+    driver.update(Message::Menu(menu::Message::AltReleased));
+    assert!(!driver.app.menu.is_active(), "Alt was held for a click");
+
+    driver.update(Message::Menu(menu::Message::AltPressed));
+    type_keys(&mut driver, "alt+pagedown alt+f");
+    driver.update(Message::Menu(menu::Message::AltReleased));
+    assert!(driver.app.menu.is_active(), "the menu it opened stays");
+    type_keys(&mut driver, "escape");
+
+    driver.update(Message::Menu(menu::Message::Settings));
+    tap_alt(&mut driver);
+    type_keys(&mut driver, "alt+f f10");
+    assert!(!driver.app.menu.is_active(), "a modal is in front");
+}
+
+#[test]
+fn the_recent_folders_open_by_keys() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    type_keys(&mut driver, "ctrl+k f");
+    driver.pump();
+    assert!(!driver.is_folder());
+
+    let open = if cfg!(target_arch = "wasm32") {
+        "alt+r"
+    } else {
+        "ctrl+r"
+    };
+    // Back to the File menu and in again, by arrow and by letter.
+    for keys in ["enter", "left right enter", "left r enter"] {
+        type_keys(&mut driver, open);
+        type_keys(&mut driver, keys);
+        assert!(!driver.app.menu.is_active(), "{keys}");
+        assert!(driver.app.opener.is_busy(), "{keys}");
+        cancel_opening(&mut driver);
+    }
+}
+
+#[test]
+fn two_chords_in_a_row_are_one_shortcut() {
+    let mut driver = Driver::new();
+    type_keys(&mut driver, "ctrl+k ctrl+o");
+    assert!(driver.app.opener.is_busy());
+    cancel_opening(&mut driver);
+
+    type_keys(&mut driver, "ctrl+k x");
+    assert_eq!(
+        driver.app.notice.take().as_deref(),
+        Some("Ctrl+K X is not a shortcut.")
+    );
+    type_keys(&mut driver, "ctrl+k escape");
+    assert_eq!(driver.app.notice, None);
+    assert!(driver.app.chord.is_none());
+
+    type_keys(&mut driver, "ctrl+k");
+    driver.update(Message::ChordDropped);
+    type_keys(&mut driver, "ctrl+o");
+    assert!(driver.app.documents.is_busy(), "a file opens");
+    assert!(!driver.app.opener.is_busy());
+}
+
+#[test]
+fn a_menu_opened_by_keys_ignores_the_resting_mouse() {
+    let mut driver = Driver::new();
+    let entered = || Message::Menu(menu::Message::Entered(menu::Title::View, 0));
+    type_keys(&mut driver, "alt+v end");
+    driver.update(entered());
+    type_keys(&mut driver, "enter");
+    assert!(driver.app.modal.is_some());
+
+    let mut driver = Driver::new();
+    type_keys(&mut driver, "alt+v end");
+    driver.update(Message::Menu(menu::Message::MouseMoved));
+    driver.update(entered());
+    type_keys(&mut driver, "enter");
+    assert!(driver.app.modal.is_none(), "it picked what the mouse is on");
+}
+
+#[test]
+fn a_letter_picks_one_entry_of_its_menu() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    for _ in 0..2 {
+        for title in menu::Title::BAR.into_iter().chain([menu::Title::Recent]) {
+            let entries = driver.app.entries(title);
+            let mut letters: Vec<_> = entries.iter().filter_map(menu::Entry::letter).collect();
+            let count = letters.len();
+            if title != menu::Title::Recent {
+                assert_eq!(count, entries.len(), "{title:?}");
+            }
+            letters.sort();
+            letters.dedup();
+            assert_eq!(letters.len(), count, "{title:?}");
+        }
+        driver.enter(&dir);
+    }
+}
+
+#[test]
+fn save_as_does_not_save_the_file_as_well() {
+    let mut driver = Driver::new();
+    type_keys(&mut driver, "ctrl+shift+s");
+    assert!(driver.app.documents.is_busy());
 }
