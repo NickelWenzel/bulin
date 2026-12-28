@@ -1,3 +1,4 @@
+mod restore;
 mod subscription;
 #[cfg(test)]
 mod tests;
@@ -16,6 +17,7 @@ use crate::{
     analyzer, core, document, documents, file, folder, layout, menu, project, recent, settings,
     theme, titlebar, uniforms, viewer,
 };
+use restore::Restoring;
 use transition::Drain;
 
 pub struct Application {
@@ -30,6 +32,8 @@ pub struct Application {
     mode: Mode,
     opener: folder::opener::Opener,
     recent: recent::State,
+    /// The tabs of the open folder or project that are still to come back.
+    restoring: Option<Restoring>,
     /// The question the user is answering. Nothing else that would replace work runs until they
     /// do.
     prompt: Option<Prompt>,
@@ -71,6 +75,8 @@ pub enum Message {
     Folder(folder::Message),
     Opener(folder::opener::Message),
     Recent(recent::Message),
+    /// The files of the tabs this folder or project had, with their texts.
+    TabsRead(recent::Place, Vec<(layout::arrangement::Tab, String)>),
     Prompt(Answer),
     CloseModal,
     DismissNotice,
@@ -151,6 +157,7 @@ impl Application {
             mode: Mode::Project(project::State::new(None, project.shader)),
             opener: folder::opener::Opener::default(),
             recent: recent::State::default(),
+            restoring: None,
             prompt: None,
             draining: None,
             sessions: 0,

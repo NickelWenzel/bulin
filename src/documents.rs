@@ -15,6 +15,7 @@ use crate::core::{self, folder::Path};
 use crate::document::{self, Location};
 use crate::file;
 use crate::history::{self, File};
+use crate::layout::arrangement::Tab;
 
 /// Names an open document for as long as it is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -70,27 +71,19 @@ impl State {
         analyzer: &mut Analyzer,
         settings: &core::Settings,
     ) -> Id {
-        let open =
-            self.open
-                .iter_mut()
-                .find(|(_, document)| match (document.location(), &location) {
-                    (Location::File(open), Location::File(file)) => open.is_same_file(file),
-                    (Location::Folder(open), Location::Folder(path))
-                    | (Location::Generated(open), Location::Generated(path)) => open == path,
-                    (
-                        Location::Untitled
-                        | Location::File(_)
-                        | Location::Folder(_)
-                        | Location::Generated(_),
-                        _,
-                    ) => false,
-                });
-        if let Some((id, document)) = open {
+        let open = match &location {
+            Location::Untitled => None,
+            Location::File(_) | Location::Folder(_) | Location::Generated(_) => {
+                self.find(&location)
+            }
+        };
+        if let Some(id) = open
+            && let Some(document) = self.open.get_mut(&id)
+        {
             if !document.is_dirty() && document.content() != text {
                 document.reported(Some(text));
                 document.reload(analyzer);
             }
-            let id = *id;
             self.reveal(id);
             return id;
         }
@@ -131,6 +124,70 @@ impl State {
             self.close(previous, analyzer);
         }
         id
+    }
+
+    /// Opens the documents of a project or a folder again that had these tabs, from the texts of
+    /// their files. The cursor starts without a history.
+    pub fn restore(
+        &mut self,
+        files: Vec<(Tab, String)>,
+        analyzer: &mut Analyzer,
+        settings: &core::Settings,
+    ) {
+        for (tab, text) in files {
+            let _ = match tab {
+                Tab::Document(location) => self.open(location, &text, analyzer, settings),
+                Tab::Temporary(location) => {
+                    self.open_temporarily(location, &text, analyzer, settings)
+                }
+                Tab::Preview | Tab::Uniforms => continue,
+            };
+        }
+        self.history = history::State::default();
+    }
+
+    /// The open document at `location`. The untitled one is the project's shader.
+    pub fn find(&self, location: &Location) -> Option<Id> {
+        if matches!(location, Location::Untitled) {
+            return self.main;
+        }
+        let (id, _) =
+            self.open
+                .iter()
+                .find(|(_, document)| match (document.location(), location) {
+                    (Location::File(open), Location::File(file)) => open.is_same_file(file),
+                    (Location::Folder(open), Location::Folder(path))
+                    | (Location::Generated(open), Location::Generated(path)) => open == path,
+                    (
+                        Location::Untitled
+                        | Location::File(_)
+                        | Location::Folder(_)
+                        | Location::Generated(_),
+                        _,
+                    ) => false,
+                })?;
+        Some(*id)
+    }
+
+    /// The tab of the document `id`, unless nothing stores its text. The project does for its
+    /// shader, wherever that came from.
+    pub fn tab(&self, id: Id) -> Option<Tab> {
+        if self.main == Some(id) {
+            return Some(Tab::Document(Location::Untitled));
+        }
+        let location = self.open.get(&id)?.location();
+        let is_stored = match location {
+            Location::Untitled => false,
+            Location::File(name) => name.is_lasting(),
+            Location::Folder(_) | Location::Generated(_) => true,
+        };
+        is_stored.then(|| {
+            if self.is_temporary(id) {
+                Tab::Temporary(location.clone())
+            } else {
+                Tab::Document(location.clone())
+            }
+        })
     }
 
     /// Has the document `id` stay open when the next one opens temporarily.

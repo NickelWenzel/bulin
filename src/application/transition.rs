@@ -240,6 +240,7 @@ impl Application {
                 Ok(project) => {
                     let events = self.leave();
                     self.load(Some(name), project);
+                    self.expect_tabs();
                     events
                 }
                 Err(error) => {
@@ -262,7 +263,10 @@ impl Application {
                 self.documents.focus()
             }
             // Nothing queued after this runs.
-            Pending::Quit => iced::exit(),
+            Pending::Quit => {
+                self.recent.finish();
+                iced::exit()
+            }
         }
     }
 }

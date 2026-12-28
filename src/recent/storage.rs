@@ -18,18 +18,15 @@ pub fn load() -> Result<Option<String>, Error> {
 
 /// Stores `json`, replacing the file in one step, so a write cut short leaves the previous one.
 #[cfg(not(target_arch = "wasm32"))]
-pub async fn save(json: String) -> Result<(), Error> {
+pub fn save(json: &str) -> Result<(), Error> {
     let Some(directory) = directory() else {
         return Ok(());
     };
     let temporary = directory.join("recent.json.tmp");
-    async {
-        tokio::fs::create_dir_all(&directory).await?;
-        tokio::fs::write(&temporary, json).await?;
-        tokio::fs::rename(&temporary, directory.join("recent.json")).await
-    }
-    .await
-    .map_err(|error: std::io::Error| Error::Storage(error.to_string()))
+    std::fs::create_dir_all(&directory)
+        .and_then(|()| std::fs::write(&temporary, json))
+        .and_then(|()| std::fs::rename(&temporary, directory.join("recent.json")))
+        .map_err(|error| Error::Storage(error.to_string()))
 }
 
 /// The tests open folders all the time, which mustn't end up among the user's own.
@@ -54,9 +51,9 @@ pub fn load() -> Result<Option<String>, Error> {
 
 /// Stores `json`.
 #[cfg(target_arch = "wasm32")]
-pub async fn save(json: String) -> Result<(), Error> {
+pub fn save(json: &str) -> Result<(), Error> {
     storage()?
-        .set_item(KEY, &json)
+        .set_item(KEY, json)
         .map_err(|error| Error::Storage(format!("{error:?}")))
 }
 

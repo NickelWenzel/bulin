@@ -5,6 +5,7 @@ use matcha_iced::keymap::Keymap;
 use matcha_iced::lsp::client;
 use matcha_iced::lsp::update::jump;
 use matcha_iced::{CodeEditor, Event};
+use serde::{Deserialize, Serialize};
 
 use crate::action::Action;
 use crate::analyzer::{Analyzer, Definition, Span};
@@ -76,7 +77,8 @@ fn bindings(keybindings: &core::settings::Keybindings) -> Keymap {
 }
 
 /// Where the document's text comes from and goes when it is saved.
-#[derive(Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "lowercase")]
 pub enum Location {
     /// Nowhere yet: saving asks where.
     Untitled,

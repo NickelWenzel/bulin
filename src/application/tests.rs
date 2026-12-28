@@ -3256,3 +3256,140 @@ fn picking_the_open_folder_or_clearing_the_list_leaves_the_folder_open() {
     assert!(driver.app.recent.last().is_some());
     assert!(driver.is_folder());
 }
+
+/// Hands over what the last update reads for the tabs that come back.
+fn restore(driver: &mut Driver) {
+    for message in driver.outputs() {
+        if matches!(message, Message::TabsRead(..)) {
+            driver.update(message);
+        }
+    }
+}
+
+/// The names of the open tabs' documents, sorted.
+fn open_files(driver: &Driver) -> Vec<String> {
+    let mut names = tabs(driver);
+    names.sort();
+    names
+}
+
+#[test]
+fn a_folder_opens_with_the_tabs_it_had() {
+    let dir = folder();
+    fs::write(dir.path().join("notes.txt"), "not a shader").unwrap();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    for file in ["lib.wesl", "other.wesl"] {
+        driver.explore(explorer::Message::Open(path(file)));
+        driver.explore(explorer::Message::Open(path(file)));
+    }
+    driver.explore(explorer::Message::Open(path("notes.txt")));
+    for message in driver.outputs() {
+        driver.update(message);
+    }
+    // The main file closes, and the last tab gets a pane of its own.
+    let (main, _) = driver.app.documents.at(&path("main.wesl")).unwrap();
+    let close = layout::Message::Closed(layout::Tab::Document(main));
+    driver.update(Message::Layout(close));
+    let (lib, _) = driver.app.documents.at(&path("lib.wesl")).unwrap();
+    let select = layout::Message::Selected(layout::Tab::Document(lib));
+    driver.update(Message::Layout(select));
+    driver.update(Message::Menu(menu::Message::MoveTabRight));
+    let arrangement = |driver: &Driver| {
+        let documents = &driver.app.documents;
+        driver.app.layout.arrangement(|id| documents.tab(id))
+    };
+    let before = arrangement(&driver);
+    assert_eq!(open_files(&driver), ["lib.wesl", "notes.txt", "other.wesl"]);
+
+    driver.update(Message::Menu(menu::Message::CloseFolder));
+    driver.pump();
+    assert!(!driver.is_folder());
+    driver.enter(&dir);
+    assert_eq!(open_files(&driver), ["main.wesl"]);
+    restore(&mut driver);
+
+    assert_eq!(open_files(&driver), ["lib.wesl", "notes.txt", "other.wesl"]);
+    assert_eq!(arrangement(&driver), before);
+    assert_eq!(driver.document().name(), "lib.wesl");
+    assert!(!driver.app.documents.leads(-1));
+
+    // A file deleted meanwhile stays away, and nothing else does.
+    driver.update(Message::Menu(menu::Message::CloseFolder));
+    driver.pump();
+    fs::remove_file(dir.path().join("other.wesl")).unwrap();
+    driver.enter(&dir);
+    restore(&mut driver);
+    assert_eq!(open_files(&driver), ["lib.wesl", "notes.txt"]);
+    assert_eq!(driver.app.notice, None);
+}
+
+#[test]
+fn a_project_opens_with_the_files_that_were_open_beside_it() {
+    let dir = folder();
+    let project = dir.path().join("sky.bulin");
+    fs::write(&project, Project::untitled().to_json()).unwrap();
+    let open = |driver: &mut Driver| {
+        driver.update(Message::Opener(folder::opener::Message::ProjectPicked(Ok(
+            (
+                file::Name::from(project.to_str().unwrap()),
+                Arc::new(Project::untitled().to_json()),
+            ),
+        ))));
+    };
+    let mut driver = Driver::new();
+    open(&mut driver);
+    let main = driver.app.documents.active().unwrap().0;
+    // A file opened over an untouched shader would take its place.
+    driver.type_text("// ");
+    let lib = dir.path().join("lib.wesl");
+    driver.update(Message::Documents(documents::Message::FileOpened(Ok((
+        file::Name::from(lib.to_str().unwrap()),
+        Arc::new(LIB.to_owned()),
+    )))));
+    let close = layout::Message::Closed(layout::Tab::Document(main));
+    driver.update(Message::Layout(close));
+    assert_eq!(open_files(&driver), ["lib.wesl"]);
+
+    driver.update(Message::Menu(menu::Message::NewProject));
+    driver.answer(Answer::Discard);
+    assert_eq!(open_files(&driver), ["New file"]);
+    open(&mut driver);
+    restore(&mut driver);
+
+    assert_eq!(open_files(&driver), ["lib.wesl"]);
+    assert_eq!(driver.content(), LIB);
+    assert_eq!(driver.app.documents.shader(), Project::untitled().shader);
+    assert!(!driver.app.is_dirty());
+}
+
+#[test]
+fn tabs_that_arrive_after_the_folder_was_left_or_edited_lose_nothing() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    driver.explore(explorer::Message::Open(path("lib.wesl")));
+    let (main, _) = driver.app.documents.at(&path("main.wesl")).unwrap();
+    let close = layout::Message::Closed(layout::Tab::Document(main));
+    driver.update(Message::Layout(close));
+    driver.update(Message::Menu(menu::Message::CloseFolder));
+    driver.pump();
+
+    // The user types into the main file before it would close again.
+    driver.enter(&dir);
+    let read = driver.outputs();
+    driver.type_text("// ");
+    for message in read.clone() {
+        driver.update(message);
+    }
+    assert_eq!(open_files(&driver), ["lib.wesl", "main.wesl"]);
+    assert!(driver.app.is_dirty());
+
+    driver.update(Message::Menu(menu::Message::CloseFolder));
+    driver.answer(Answer::Discard);
+    driver.pump();
+    for message in read {
+        driver.update(message);
+    }
+    assert_eq!(open_files(&driver), ["New file"]);
+}
