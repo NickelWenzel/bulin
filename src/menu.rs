@@ -1,5 +1,7 @@
 //! The menu bar and its menus.
 
+use std::borrow::Cow;
+
 use iced::widget::{button, column, mouse_area, row, text};
 use iced::{Element, Theme};
 
@@ -9,17 +11,23 @@ use crate::control::{icon, item};
 use crate::core;
 use crate::core::settings::Command;
 use crate::documents;
+use crate::recent::{self, Place};
 use crate::theme;
 
 /// How wide an open menu is.
-const WIDTH: f32 = 260.0;
+const WIDTH: f32 = 300.0;
 
-/// The menus of the bar.
+/// How wide the menu of recent folders and projects is, whose paths are long.
+const RECENT_WIDTH: f32 = 420.0;
+
+/// The menus of the bar, and the one that opens from another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Title {
     File,
     Edit,
     View,
+    /// The recent folders and projects, next to the File menu.
+    Recent,
 }
 
 #[derive(Debug, Clone)]
@@ -37,6 +45,8 @@ pub enum Message {
     SaveProjectAs,
     OpenFolder,
     CloseFolder,
+    OpenRecent(Place),
+    ClearRecent,
     Undo,
     Redo,
     Find,
@@ -60,7 +70,7 @@ pub enum Message {
 
 /// What a menu offers.
 pub struct Entry {
-    label: &'static str,
+    label: Cow<'static, str>,
     /// The keys that do the same, or nothing.
     shortcut: String,
     /// Whether what it toggles is on.
@@ -75,6 +85,7 @@ pub fn view<'a>(
     enabled: bool,
     mode: &Mode,
     documents: &documents::State,
+    recent: &recent::State,
     settings: &core::Settings,
 ) -> Element<'a, Message> {
     let titles = [
@@ -83,7 +94,7 @@ pub fn view<'a>(
         (Title::View, "View"),
     ];
     row(titles.into_iter().map(|(title, label)| {
-        let is_open = open == Some(title);
+        let is_open = open == Some(title) || (open == Some(Title::Recent) && title == Title::File);
         let anchor = button(text(label))
             .padding([3, 8])
             .style(move |theme: &Theme, status| {
@@ -102,40 +113,75 @@ pub fn view<'a>(
             mouse_area(anchor).into()
         };
         let menu = is_open.then(|| {
-            let mut rows = Vec::new();
-            for group in entries(title, mode, documents, settings) {
-                if !rows.is_empty() {
-                    rows.push(item::separator());
-                }
-                rows.extend(group.into_iter().map(|entry| {
-                    let mark = entry.checked.then_some(icon::CHECK);
-                    item::item(mark, entry.label, entry.shortcut, entry.message)
-                }));
-            }
-            column(rows).width(WIDTH).padding(4)
+            let groups = entries(title, mode, documents, recent, settings);
+            panel(groups, WIDTH, |entry| {
+                let submenu = match entry.message {
+                    Some(Message::Show(submenu)) => Some(submenu),
+                    _ => None,
+                };
+                let entry = mouse_area(view_entry(entry));
+                let Some(submenu) = submenu else {
+                    // Moving to another entry closes the submenu.
+                    return if open == Some(title) {
+                        entry.into()
+                    } else {
+                        entry.on_enter(Message::Show(title)).into()
+                    };
+                };
+                let entries = (open == Some(submenu)).then(|| {
+                    let groups = entries(submenu, mode, documents, recent, settings);
+                    panel(groups, RECENT_WIDTH, view_entry)
+                });
+                let entry = entry.on_enter(Message::Show(submenu));
+                popover(entry, entries, Message::Show(title))
+                    .submenu()
+                    .into()
+            })
         });
         popover(anchor, menu, Message::Close).into()
     }))
     .into()
 }
 
+/// A menu of `groups` with a line between them, `width` wide, showing each entry as `view` does.
+fn panel<'a>(
+    groups: Vec<Vec<Entry>>,
+    width: f32,
+    view: impl Fn(Entry) -> Element<'a, Message>,
+) -> Element<'a, Message> {
+    let mut rows = Vec::new();
+    for group in groups {
+        if !rows.is_empty() {
+            rows.push(item::separator());
+        }
+        rows.extend(group.into_iter().map(&view));
+    }
+    column(rows).width(width).padding(4).into()
+}
+
+fn view_entry<'a>(entry: Entry) -> Element<'a, Message> {
+    let mark = entry.checked.then_some(icon::CHECK);
+    item::item(mark, entry.label, entry.shortcut, entry.message)
+}
+
 /// The groups of entries in the menu `title`: a project's files and the project itself, or a
 /// folder's. Find and Replace can be used only while the find bar is available, and going back and
-/// forward only while there is a place to go to.
+/// forward only while there is a place to go to. The recent folders come before the recent projects.
 pub fn entries(
     title: Title,
     mode: &Mode,
     documents: &documents::State,
+    recent: &recent::State,
     settings: &core::Settings,
 ) -> Vec<Vec<Entry>> {
-    let entry = |label, shortcut: &str, message| Entry {
-        label,
+    let entry = |label: &'static str, shortcut: &str, message| Entry {
+        label: label.into(),
         shortcut: shortcut.to_owned(),
         checked: false,
         message: Some(message),
     };
-    let command = |label, command, message| Entry {
-        label,
+    let command = |label: &'static str, command, message| Entry {
+        label: label.into(),
         shortcut: settings
             .keybindings
             .chords(command)
@@ -144,6 +190,11 @@ pub fn entries(
             .unwrap_or_default(),
         checked: false,
         message: Some(message),
+    };
+
+    let open_recent = Entry {
+        message: (!recent.places().is_empty()).then_some(Message::Show(Title::Recent)),
+        ..entry("Open Recent", "›", Message::Close)
     };
 
     match title {
@@ -162,7 +213,7 @@ pub fn entries(
                     entry("Save Project", "", Message::SaveProject),
                     entry("Save Project As…", "", Message::SaveProjectAs),
                 ],
-                vec![entry("Open Folder…", "", Message::OpenFolder)],
+                vec![entry("Open Folder…", "", Message::OpenFolder), open_recent],
             ],
             Mode::Folder(_) => vec![
                 vec![
@@ -172,10 +223,31 @@ pub fn entries(
                 vec![
                     entry("Open Folder…", "", Message::OpenFolder),
                     entry("Open Project…", "", Message::OpenProject),
+                    open_recent,
                     entry("Close Folder", "", Message::CloseFolder),
                 ],
             ],
         },
+        Title::Recent => {
+            let open = |place: &Place| Entry {
+                label: place.label().into(),
+                ..entry("", "", Message::OpenRecent(place.clone()))
+            };
+            let (folders, projects): (Vec<_>, Vec<_>) = recent
+                .places()
+                .iter()
+                .partition(|place| matches!(place, Place::Folder(_)));
+            [folders, projects]
+                .into_iter()
+                .filter(|places| !places.is_empty())
+                .map(|places| places.into_iter().map(open).collect())
+                .chain([vec![entry(
+                    "Clear Recently Opened",
+                    "",
+                    Message::ClearRecent,
+                )]])
+                .collect()
+        }
         Title::Edit => {
             let find = |label, shortcut, message| Entry {
                 message: settings.editor.find.then_some(message),

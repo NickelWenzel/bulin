@@ -13,7 +13,7 @@ const MARK: f32 = 20.0;
 /// the icon before its label.
 pub fn item<'a, Message: Clone + 'a>(
     mark: Option<char>,
-    label: &'a str,
+    label: impl text::IntoFragment<'a>,
     shortcut: String,
     message: Option<Message>,
 ) -> Element<'a, Message> {
@@ -21,7 +21,10 @@ pub fn item<'a, Message: Clone + 'a>(
     button(
         row![
             container(mark.map(icon)).width(MARK),
-            text(label).width(Fill),
+            text(label)
+                .width(Fill)
+                .wrapping(text::Wrapping::None)
+                .ellipsis(text::Ellipsis::Middle),
             text(shortcut)
                 .size(theme::SMALL)
                 .style(move |theme: &Theme| text::Style {

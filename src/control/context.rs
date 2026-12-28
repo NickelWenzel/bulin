@@ -185,6 +185,7 @@ where
                 // No press is kept from what lies below, so a right press there opens its menu.
                 anchor: Rectangle::new(pressed, Size::ZERO),
                 window,
+                is_submenu: false,
                 on_dismiss: &self.on_dismiss,
             })));
         }

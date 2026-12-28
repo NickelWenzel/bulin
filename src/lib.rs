@@ -14,6 +14,7 @@ mod layout;
 mod menu;
 mod project;
 mod prompt;
+mod recent;
 mod settings;
 mod theme;
 mod titlebar;

@@ -15,6 +15,7 @@ use idb::{
     TransactionMode, TransactionResult,
 };
 use js_sys::{Array, Object, Promise, Reflect, Uint8Array};
+use serde::{Deserialize, Serialize};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -35,6 +36,7 @@ use crate::core::library::{self, Id, Upper};
 use crate::core::program::DEFAULT_SOURCE;
 use crate::core::{Project, Uniforms};
 use crate::file;
+use crate::recent::Place;
 use crate::theme;
 
 const DATABASE: &str = "bulin";
@@ -56,7 +58,7 @@ thread_local! {
 }
 
 /// A folder, by its library entry.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Handle {
     id: Id,
     name: String,
@@ -108,6 +110,8 @@ pub enum Message {
     Listed(Result<Vec<Item>, Error>),
     Open(Item),
     ProjectRead(Result<(file::Name, Arc<String>), Error>),
+    /// The library entry of a recent place, under its current name.
+    Found(Place, Result<Item, Error>),
     NameChanged(String),
     Create,
     Created(Kind, Result<Item, Error>),
@@ -147,6 +151,16 @@ impl Handle {
         &self.name
     }
 
+    /// The entry's name, for the user.
+    pub fn label(&self) -> String {
+        self.name.clone()
+    }
+
+    /// Whether `other` is the same entry, which may have been renamed.
+    pub fn is_same_folder(&self, other: &Handle) -> bool {
+        self.id == other.id
+    }
+
     /// The library entry holding the folder.
     pub fn library_id(&self) -> Option<Id> {
         Some(self.id)
@@ -182,11 +196,40 @@ impl Opener {
         Task::perform(list(), Message::Listed)
     }
 
+    /// Opens `place` without asking, if the library still holds it.
+    pub fn open_recent(&mut self, place: Place) -> Task<Message> {
+        self.busy = true;
+        let id = match &place {
+            Place::Folder(handle) => Some(handle.id),
+            Place::Project(name) => name.library_id(),
+        };
+        Task::perform(
+            async move {
+                list()
+                    .await?
+                    .into_iter()
+                    .find(|item| Some(item.id) == id)
+                    .ok_or(Error::Missing)
+            },
+            move |result| Message::Found(place.clone(), result),
+        )
+    }
+
     pub fn update(&mut self, message: Message) -> Action<Instruction, Message> {
         match message {
             Message::Listed(Ok(entries)) => {
+                let places = entries
+                    .iter()
+                    .map(|Item { id, name, kind }| {
+                        let (id, name) = (*id, name.clone());
+                        match kind {
+                            Kind::Folder => Place::Folder(Handle { id, name }),
+                            Kind::Project => Place::Project(file::Name::Library { id, name }),
+                        }
+                    })
+                    .collect();
                 self.entries = entries;
-                Action::none()
+                Action::instruction(Instruction::Listed(places))
             }
             Message::Listed(Err(error)) => {
                 self.shown = None;
@@ -235,6 +278,17 @@ impl Opener {
                         Instruction::Failed(format!("Could not open the project: {error}"))
                     }
                 })
+            }
+            Message::Found(place, result) => {
+                self.busy = false;
+                match result {
+                    Ok(item) => self.update(Message::Open(item)),
+                    Err(Error::Missing) => Action::instruction(Instruction::Missing(place)),
+                    Err(error) => Action::instruction(Instruction::Failed(format!(
+                        "Could not open {}: {error}",
+                        place.label()
+                    ))),
+                }
             }
             Message::NameChanged(name) => {
                 self.new_name = name;

@@ -19,6 +19,7 @@ pub struct Popover<'a, Message, Renderer> {
     anchor: Element<'a, Message, Theme, Renderer>,
     content: Option<Element<'a, Message, Theme, Renderer>>,
     on_dismiss: Message,
+    is_submenu: bool,
 }
 
 /// A [`Popover`] showing `content` next to `anchor` while it is `Some`, sending `on_dismiss` when
@@ -32,6 +33,18 @@ pub fn popover<'a, Message, Renderer>(
         anchor: anchor.into(),
         content: content.map(Into::into),
         on_dismiss,
+        is_submenu: false,
+    }
+}
+
+impl<Message, Renderer> Popover<'_, Message, Renderer> {
+    /// Shows the panel to the right of the anchor, an entry of a menu, instead of below it. A press
+    /// on the anchor then leaves the panel open.
+    pub fn submenu(self) -> Self {
+        Self {
+            is_submenu: true,
+            ..self
+        }
     }
 }
 
@@ -168,21 +181,35 @@ where
             let anchor = layout.bounds() + translation;
             let size = tree.size;
 
-            // Below the anchor, or above it when there's no room below.
-            let below = anchor.y + anchor.height + GAP;
-            let y = if below + size.height > window.height {
-                anchor.y - GAP - size.height
+            let position = if self.is_submenu {
+                // Past the edge of the menu, with the first entry next to the anchor, or on the
+                // menu's other side when there's no room.
+                let right = anchor.x + anchor.width + GAP;
+                let x = if right + size.width > window.width {
+                    anchor.x - GAP - size.width
+                } else {
+                    right
+                };
+                let y = (anchor.y - GAP).min(window.height - size.height);
+                Point::new(x.max(0.0), y.max(0.0))
             } else {
-                below
+                // Below the anchor, or above it when there's no room below.
+                let below = anchor.y + anchor.height + GAP;
+                let y = if below + size.height > window.height {
+                    anchor.y - GAP - size.height
+                } else {
+                    below
+                };
+                Point::new(anchor.x.min(window.width - size.width).max(0.0), y)
             };
-            let x = anchor.x.min(window.width - size.width).max(0.0);
 
             overlays.push(overlay::Element::new(Box::new(Overlay {
                 content,
                 tree,
-                layout: Layout::new(size).move_to(Point::new(x, y)),
+                layout: Layout::new(size).move_to(position),
                 anchor,
                 window,
+                is_submenu: self.is_submenu,
                 on_dismiss: &self.on_dismiss,
             })));
         }
@@ -210,6 +237,8 @@ pub(super) struct Overlay<'a, 'b, Message, Renderer> {
     /// What opened the panel, in the window. A press there closes the panel and does nothing else.
     pub(super) anchor: Rectangle,
     pub(super) window: Size,
+    /// Whether the anchor is an entry of a menu, where a press leaves the panel open.
+    pub(super) is_submenu: bool,
     pub(super) on_dismiss: &'b Message,
 }
 
@@ -240,6 +269,8 @@ where
 
         match event {
             Event::Mouse(_) if cursor.is_over(bounds) => shell.capture_event(),
+            Event::Mouse(mouse::Event::ButtonPressed(_))
+                if self.is_submenu && cursor.is_over(self.anchor) => {}
             Event::Mouse(mouse::Event::ButtonPressed(_)) => {
                 shell.publish(self.on_dismiss.clone());
                 // A press on the anchor would open the panel again right after closing it.

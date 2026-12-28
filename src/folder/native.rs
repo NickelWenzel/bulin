@@ -15,6 +15,7 @@ use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::{Element, Task};
 use notify_debouncer_full::notify::{self, RecommendedWatcher, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
+use serde::{Deserialize, Serialize};
 
 use super::opener::Instruction;
 use super::{Error, Watched};
@@ -24,6 +25,7 @@ use crate::core::folder::{
 };
 use crate::core::library;
 use crate::file;
+use crate::recent::Place;
 
 /// How long the watcher waits for a file's events to settle before reporting it.
 const DEBOUNCE: Duration = Duration::from_millis(150);
@@ -32,7 +34,8 @@ const DEBOUNCE: Duration = Duration::from_millis(150);
 static TEMP: AtomicU64 = AtomicU64::new(0);
 
 /// A folder, by the directory it is.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
+#[serde(transparent)]
 pub struct Handle {
     root: PathBuf,
 }
@@ -47,6 +50,10 @@ pub struct Opener {
 pub enum Message {
     FolderPicked(Option<PathBuf>),
     ProjectPicked(Result<(file::Name, Arc<String>), file::Error>),
+    /// Whether a recent folder is still there.
+    FolderFound(Handle, Result<(), Error>),
+    /// The text of a recent project.
+    ProjectFound(file::Name, Result<Arc<String>, Error>),
 }
 
 type Watcher = Debouncer<RecommendedWatcher, RecommendedCache>;
@@ -68,6 +75,16 @@ impl Handle {
             .file_name()
             .and_then(OsStr::to_str)
             .unwrap_or("folder")
+    }
+
+    /// The directory's path, for the user.
+    pub fn label(&self) -> String {
+        file::display(&self.root)
+    }
+
+    /// Whether `other` is the same directory.
+    pub fn is_same_folder(&self, other: &Handle) -> bool {
+        self.root == other.root
     }
 
     /// Nothing: a directory isn't in the browser's library.
@@ -98,6 +115,33 @@ impl Opener {
         Task::perform(file::open_file(), Message::ProjectPicked)
     }
 
+    /// Opens `place` without asking, if it still exists.
+    pub fn open_recent(&mut self, place: Place) -> Task<Message> {
+        self.picking = true;
+        match place {
+            Place::Folder(handle) => {
+                let root = handle.root.clone();
+                Task::perform(
+                    async move {
+                        match tokio::fs::metadata(root).await {
+                            Ok(metadata) if metadata.is_dir() => Ok(()),
+                            Ok(_) => Err(Error::Missing),
+                            Err(error) => Err(self::error(error)),
+                        }
+                    },
+                    move |result| Message::FolderFound(handle.clone(), result),
+                )
+            }
+            Place::Project(name) => Task::perform(
+                async move {
+                    let result = file::read(&name).await.map(Arc::new).map_err(self::error);
+                    (name, result)
+                },
+                |(name, result)| Message::ProjectFound(name, result),
+            ),
+        }
+    }
+
     pub fn update(&mut self, message: Message) -> Action<Instruction, Message> {
         self.picking = false;
         match message {
@@ -109,6 +153,24 @@ impl Opener {
             Message::ProjectPicked(Ok((name, text))) => {
                 Action::instruction(Instruction::OpenProject(name, text))
             }
+            Message::FolderFound(handle, Ok(())) => {
+                Action::instruction(Instruction::OpenFolder(handle))
+            }
+            Message::FolderFound(handle, Err(Error::Missing)) => {
+                Action::instruction(Instruction::Missing(Place::Folder(handle)))
+            }
+            Message::FolderFound(_, Err(error)) => Action::instruction(Instruction::Failed(
+                format!("Could not open the folder: {error}"),
+            )),
+            Message::ProjectFound(name, Ok(text)) => {
+                Action::instruction(Instruction::OpenProject(name, text))
+            }
+            Message::ProjectFound(name, Err(Error::Missing)) => {
+                Action::instruction(Instruction::Missing(Place::Project(name)))
+            }
+            Message::ProjectFound(_, Err(error)) => Action::instruction(Instruction::Failed(
+                format!("Could not open the project: {error}"),
+            )),
             Message::ProjectPicked(Err(error)) => Action::instruction(Instruction::Failed(
                 format!("Could not open the project: {error}"),
             )),
@@ -123,7 +185,7 @@ impl Opener {
     /// Nothing: a system dialog can't be closed from outside.
     pub fn close(&mut self) {}
 
-    /// Whether a dialog is open.
+    /// Whether a dialog is open or a recent place is being looked for.
     pub fn is_busy(&self) -> bool {
         self.picking
     }
