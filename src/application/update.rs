@@ -556,9 +556,37 @@ impl Application {
                     return Task::batch([task, next]);
                 }
             }
+            Some(document::Instruction::Show(definition)) => {
+                return Task::batch([task, self.show(definition)]);
+            }
             None => {}
         }
         task
+    }
+
+    /// Shows `definition` in the document or the folder file it is in.
+    pub(super) fn show(&mut self, definition: analyzer::Definition) -> Task<Message> {
+        // The user turned to something else while the server looked.
+        if self.is_covered() {
+            return Task::none();
+        }
+        match (definition, &mut self.mode) {
+            (analyzer::Definition::Open(open), _) => {
+                self.documents.jump(open, &mut self.analyzer);
+                self.documents.focus()
+            }
+            (analyzer::Definition::File(path, span), Mode::Folder(state)) => state
+                .show_span(
+                    path,
+                    span,
+                    &mut self.documents,
+                    &mut self.analyzer,
+                    &self.settings,
+                )
+                .map(Message::Folder),
+            // A project has only the files the user opened.
+            (analyzer::Definition::File(..), Mode::Project(_)) => Task::none(),
+        }
     }
 
     /// Saves the document the user works on, unless the app is busy or none is open.

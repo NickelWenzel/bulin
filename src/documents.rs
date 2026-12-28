@@ -7,6 +7,7 @@ use std::sync::Arc;
 use iced::time::Instant;
 use iced::{Function, Subscription, Task};
 use matcha_iced::lsp::client;
+use matcha_iced::lsp::update::jump;
 
 use crate::action::Action;
 use crate::analyzer::Analyzer;
@@ -327,7 +328,7 @@ impl State {
         }
         action.instruction = action.instruction.filter(|instruction| match instruction {
             document::Instruction::Changed => self.main == Some(id),
-            document::Instruction::FileSaved(_) => true,
+            document::Instruction::FileSaved(_) | document::Instruction::Show(_) => true,
         });
         action
     }
@@ -369,7 +370,8 @@ impl State {
         }))
     }
 
-    /// Applies an analyzer event to the documents it is about.
+    /// Applies an analyzer event to the documents it is about. An edit goes before a definition to
+    /// show, which the user can ask for again.
     pub fn lsp(
         &mut self,
         analyzer: &mut Analyzer,
@@ -380,7 +382,7 @@ impl State {
             .values_mut()
             .map(document::State::editor)
             .collect();
-        analyzer.receive(event, &mut editors);
+        let definition = analyzer.receive(event, &mut editors);
 
         let mut changed = None;
         for (id, document) in &mut self.open {
@@ -389,7 +391,20 @@ impl State {
                 changed = instruction;
             }
         }
-        changed
+        changed.or(definition.map(document::Instruction::Show))
+    }
+
+    /// Shows the definition `open` in the document it is in, if that is still open.
+    pub fn jump(&mut self, open: jump::Open, analyzer: &mut Analyzer) {
+        let found = self
+            .open
+            .iter_mut()
+            .find(|(_, document)| document.doc_id() == open.doc_id());
+        if let Some((id, document)) = found {
+            document.jump(open, analyzer);
+            let id = *id;
+            self.reveal(id);
+        }
     }
 
     /// What the editors listen to, for the documents `is_shown` says are on screen.

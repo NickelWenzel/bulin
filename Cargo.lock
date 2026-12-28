@@ -596,6 +596,7 @@ dependencies = [
  "num-traits",
  "once_cell",
  "paths",
+ "percent-encoding",
  "rayon",
  "rfd",
  "serde_json",
