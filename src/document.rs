@@ -1,12 +1,13 @@
 use iced::Subscription;
 use iced::time::Instant;
-use matcha_core::{Severity, TreeSitterDef};
+use matcha_core::{DocId, Severity, TreeSitterDef};
 use matcha_iced::keymap::Keymap;
 use matcha_iced::lsp::client;
+use matcha_iced::lsp::update::jump;
 use matcha_iced::{CodeEditor, Event};
 
 use crate::action::Action;
-use crate::analyzer::Analyzer;
+use crate::analyzer::{Analyzer, Definition, Span};
 use crate::core;
 use crate::core::folder::{Path, same_text};
 use crate::file;
@@ -100,6 +101,8 @@ pub enum Instruction {
     /// Saving to a file picked in a dialog ended: it succeeded, or why not, a closed dialog
     /// included.
     FileSaved(Result<(), String>),
+    /// The user asked for a definition that is in another file.
+    Show(Definition),
 }
 
 /// The folder file `path` to write with `text`, which was `base` when last loaded or saved.
@@ -240,6 +243,11 @@ impl State {
         &mut self.editor
     }
 
+    /// What the analyzer calls this document.
+    pub fn doc_id(&self) -> DocId {
+        self.editor.document().doc_id()
+    }
+
     /// Takes in what an analyzer event did to the editor. Its edits, such as formatting or a rename,
     /// change the shader like typing does.
     pub fn analyzed(&mut self) -> Option<Instruction> {
@@ -323,7 +331,7 @@ impl State {
             return;
         };
         self.editor.load(text.as_str(), None);
-        analyzer.sync(&mut self.editor);
+        let _ = analyzer.sync(&mut self.editor);
         self.editor.take_dirty();
         self.base = Some(text);
         self.check_dirty();
@@ -488,6 +496,25 @@ impl State {
         widget::operation::focus(self.widget.clone())
     }
 
+    /// The text the user selected last.
+    #[cfg(test)]
+    pub fn selected(&self) -> String {
+        let range = self.editor.selection();
+        self.content()[range.start as usize..range.end as usize].to_owned()
+    }
+
+    /// Selects `span` and scrolls to it.
+    pub fn select(&mut self, span: &Span, analyzer: &mut Analyzer) {
+        let range = span.of(&self.editor.document().text());
+        self.editor.select(range);
+        let _ = analyzer.sync(&mut self.editor);
+    }
+
+    /// Selects the definition `open`, which is in this document, and scrolls to it.
+    pub fn jump(&mut self, open: jump::Open, analyzer: &mut Analyzer) {
+        analyzer.jump(&mut self.editor, open);
+    }
+
     pub fn content(&self) -> String {
         self.editor.document().text().into_owned()
     }
@@ -504,11 +531,13 @@ impl State {
             return Action::none();
         }
         let action = Action::task(self.editor.update(event, now).map(Message::Editor));
-        analyzer.sync(&mut self.editor);
+        let definition = analyzer.sync(&mut self.editor);
 
         if self.editor.take_dirty() {
             self.check_dirty();
             self.changed(action)
+        } else if let Some(definition) = definition {
+            action.with_instruction(Instruction::Show(definition))
         } else {
             action
         }

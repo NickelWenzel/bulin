@@ -17,13 +17,17 @@ mod native;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
+use std::ops::Range;
+
 use matcha_core::DocId;
 use matcha_iced::CodeEditor;
 use matcha_iced::lsp::client::{self, Events};
 use matcha_iced::lsp::gen_lsp_types::{
     DidChangeWatchedFilesNotification, DidChangeWatchedFilesParams, FileChangeType, FileEvent, Uri,
 };
-use matcha_iced::lsp::{Client, Update, lsp_server, update};
+use matcha_iced::lsp::update::jump;
+use matcha_iced::lsp::{Client, Update, lsp_server, update, uri::Key};
+use percent_encoding::percent_decode_str;
 
 #[cfg(not(target_arch = "wasm32"))]
 use native::Link;
@@ -41,6 +45,33 @@ pub enum Workspace {
     Scratch,
     /// The open folder. bulin writes its generated files through the folder, not the analyzer.
     Folder(Handle),
+}
+
+/// Where a name is defined, outside the document that asked.
+#[derive(Debug, Clone)]
+pub enum Definition {
+    /// In a document that is open, as long as its text stays the same.
+    Open(jump::Open),
+    /// In a file of the workspace.
+    File(Path, Span),
+}
+
+/// A part of a file's text.
+#[derive(Debug, Clone)]
+pub enum Span {
+    Bytes(Range<u32>),
+    /// Lines and columns, which are found in the text once it is read.
+    Unread(jump::Unopened),
+}
+
+impl Span {
+    /// The bytes of `text`, the file's, that the span covers.
+    pub fn of(&self, text: &str) -> Range<u32> {
+        match self {
+            Self::Bytes(range) => range.clone(),
+            Self::Unread(unopened) => unopened.span(text),
+        }
+    }
 }
 
 /// The files a scratch workspace starts with, relative to its root: the manifest a folder gets and
@@ -130,10 +161,7 @@ impl Analyzer {
     }
 
     fn open_uniforms(&mut self) {
-        let uri = uri(
-            &self.root,
-            &format!(".bulin/{UNIFORMS_PACKAGE_NAME}/package.wesl"),
-        );
+        let uri = uri(&self.root, uniforms_module().as_str());
         if let Err(error) = self.uniforms.open_lsp(&mut self.client, &uri, "wesl") {
             tracing::warn!("cannot open {uri} on wgsl-analyzer: {error}");
         }
@@ -219,11 +247,47 @@ impl Analyzer {
         self.link.flush();
     }
 
-    /// Sends `editor`'s edits and pending requests, such as hover or completion.
+    /// Sends `editor`'s edits and pending requests, such as hover or completion, returning the
+    /// definition in another file that a click on an inlay hint leads to.
     /// Call it after every update of the editor.
-    pub fn sync(&mut self, editor: &mut CodeEditor) {
-        log_refusal(editor.sync_lsp(&mut self.client));
+    pub fn sync(&mut self, editor: &mut CodeEditor) -> Option<Definition> {
+        let applied = editor.sync_lsp(&mut self.client);
         self.link.flush();
+        self.definition(applied)
+    }
+
+    /// Selects the definition `open` in `editor` and scrolls to it, unless the text changed since
+    /// the server found it.
+    pub fn jump(&mut self, editor: &mut CodeEditor, open: jump::Open) {
+        match editor.jump(&mut self.client, open) {
+            // Only a click on an inlay hint leads on from here, and a jump makes none.
+            Ok(applied) => {
+                let _ = self.definition(applied);
+            }
+            Err(refusal) => tracing::debug!("definition not shown: {refusal}"),
+        }
+        self.link.flush();
+    }
+
+    /// The definition in another file that `applied` leads to, logging what the editor refused.
+    fn definition(&self, applied: update::Applied) -> Option<Definition> {
+        if let Some(refusal) = applied.refused {
+            tracing::debug!("wgsl-analyzer update not applied: {refusal}");
+        }
+        match applied.jump? {
+            // The uniforms package is open on the server only.
+            update::Jump::Open(open) if open.doc_id() == self.uniforms.document().doc_id() => Some(
+                Definition::File(uniforms_module(), Span::Bytes(open.span())),
+            ),
+            update::Jump::Open(open) => Some(Definition::Open(open)),
+            update::Jump::Unopened(unopened) => match path(&self.root, unopened.uri()) {
+                Some(path) => Some(Definition::File(path, Span::Unread(unopened))),
+                None => {
+                    tracing::warn!("{} is outside the workspace", unopened.uri());
+                    None
+                }
+            },
+        }
     }
 
     /// Tells the server `editor` was saved at `after`, having been at `before`. A new name moves
@@ -231,7 +295,9 @@ impl Analyzer {
     pub fn saved(&mut self, editor: &mut CodeEditor, before: &Location, after: &Location) {
         let uri = document_uri(&self.root, after, 1);
         if uri.is_some() && document_uri(&self.root, before, 1) == uri {
-            log_refusal(editor.save_lsp(&mut self.client));
+            // Every update of the editor syncs, so saving has nothing left to answer.
+            let applied = editor.save_lsp(&mut self.client);
+            let _ = self.definition(applied);
             self.link.flush();
         } else {
             self.moved(editor, before, after);
@@ -248,8 +314,14 @@ impl Analyzer {
     }
 
     /// Applies one server event to the editors it is about among `editors`; its edits mark an editor
-    /// dirty like typing does.
-    pub fn receive(&mut self, event: client::Event, editors: &mut [&mut CodeEditor]) {
+    /// dirty like typing does. Returns the definition the user asked for when it is in another file.
+    pub fn receive(
+        &mut self,
+        event: client::Event,
+        editors: &mut [&mut CodeEditor],
+    ) -> Option<Definition> {
+        let mut definition = None;
+
         for update in self.client.receive(event) {
             match update {
                 Update::Document(document) => {
@@ -257,7 +329,8 @@ impl Analyzer {
                         .iter_mut()
                         .find(|editor| editor.document().doc_id() == document.doc_id());
                     if let Some(editor) = editor {
-                        log_refusal(editor.apply_lsp(&mut self.client, document));
+                        let applied = editor.apply_lsp(&mut self.client, document);
+                        definition = self.definition(applied).or(definition);
                     }
                 }
                 Update::Status(status) => {
@@ -276,6 +349,7 @@ impl Analyzer {
             }
         }
         self.link.flush();
+        definition
     }
 }
 
@@ -320,11 +394,20 @@ fn uri(root: &Uri, path: &str) -> Uri {
     uri
 }
 
-/// Logs an update the editor refused. Its jump, a definition in another document, is dropped.
-fn log_refusal(applied: update::Applied) {
-    if let Some(refusal) = applied.refused {
-        tracing::debug!("wgsl-analyzer update not applied: {refusal}");
-    }
+/// The file `uri` names, relative to the workspace at `root`, `None` when it lies outside.
+fn path(root: &Uri, uri: &Key) -> Option<Path> {
+    let root = Key::new(root);
+    let file = uri
+        .as_str()
+        .strip_prefix(root.as_str().trim_end_matches('/'))?
+        .strip_prefix('/')?;
+    Path::new(&percent_decode_str(file).decode_utf8().ok()?).ok()
+}
+
+/// The module of the uniforms package.
+fn uniforms_module() -> Path {
+    Path::new(&format!(".bulin/{UNIFORMS_PACKAGE_NAME}/package.wesl"))
+        .expect("invariant: a generated file has a valid path")
 }
 
 #[cfg(test)]
@@ -334,11 +417,11 @@ mod tests {
 
     use iced::futures::{FutureExt, StreamExt};
     use matcha_core::Severity;
-    use matcha_iced::CodeEditor;
     use matcha_iced::lsp::client::{self, Events};
+    use matcha_iced::{Action, CodeEditor, Event};
     use tempfile::TempDir;
 
-    use super::{Analyzer, Uri, Workspace};
+    use super::{Analyzer, Definition, Uri, Workspace};
     use crate::core::folder::{Change, Effect, MANIFEST, Mirror, Path, generated, root_manifest};
     use crate::core::uniform::Type;
     use crate::core::{Program, Uniforms};
@@ -398,7 +481,9 @@ mod tests {
             }
             assert!(Instant::now() < deadline, "still {errors:?} after 30 s");
             match events.next().now_or_never() {
-                Some(Some(event)) => analyzer.receive(event, &mut [editor]),
+                Some(Some(event)) => {
+                    let _ = analyzer.receive(event, &mut [editor]);
+                }
                 Some(None) => panic!("the server stopped"),
                 None => thread::sleep(Duration::from_millis(10)),
             }
@@ -434,6 +519,122 @@ mod tests {
                 assert_eq!(errors.len(), 1, "{errors:?}");
             }
         }
+    }
+
+    /// Goes to the definition of the first `name` in the first of `editors`, as F12 does, returning
+    /// what it leads to outside of it. Asks until the server knows the workspace, for at most 30 s.
+    fn definition(
+        analyzer: &mut Analyzer,
+        events: &mut Events,
+        editors: &mut [&mut CodeEditor],
+        name: &str,
+    ) -> Definition {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let at = editors[0].document().text().find(name).unwrap() as u32;
+            for action in [Action::PlaceCaret(at), Action::GotoDefinition] {
+                let _ = editors[0].update(Event::Editor(action), iced::time::Instant::now());
+            }
+            assert!(analyzer.sync(editors[0]).is_none(), "the server answers");
+            let asked = Instant::now();
+            while asked.elapsed() < Duration::from_millis(500) {
+                assert!(Instant::now() < deadline, "no definition within 30 s");
+                match events.next().now_or_never() {
+                    Some(Some(event)) => {
+                        if let Some(definition) = analyzer.receive(event, editors) {
+                            return definition;
+                        }
+                    }
+                    Some(None) => panic!("the server stopped"),
+                    None => thread::sleep(Duration::from_millis(10)),
+                }
+            }
+        }
+    }
+
+    /// Checks that `definition` is `name` in the file `at` of the workspace, which holds `text`.
+    fn assert_file(definition: Definition, at: &str, text: &str, name: &str) {
+        let Definition::File(file, span) = definition else {
+            panic!("not in a file: {definition:?}");
+        };
+        assert_eq!(file.as_str(), at);
+        let span = span.of(text);
+        assert_eq!(&text[span.start as usize..span.end as usize], name);
+    }
+
+    #[test]
+    fn a_definition_leads_to_a_file_that_is_not_open() {
+        let dir = folder(&[]);
+        // Neither the folder's path nor the module's is plain ASCII.
+        let root = dir.path().join("my shäders");
+        fs::create_dir_all(root.join("größe")).unwrap();
+        let main = "import package::größe::b::f;\nfn g() -> f32 { return f(); }\n";
+        let lib = "// ünicode\nfn f() -> f32 { return 1.0; }\n";
+        fs::write(root.join(MANIFEST), root_manifest()).unwrap();
+        fs::write(root.join("main.wesl"), main).unwrap();
+        fs::write(root.join("größe/b.wesl"), lib).unwrap();
+        for (file, text) in generated("") {
+            let file = root.join(file.as_str());
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+        let (mut analyzer, mut events) = Analyzer::start(Workspace::Folder(Handle::new(root)));
+        let mut editor = CodeEditor::new(main);
+        analyzer.attach(&mut editor, &Location::Folder(path("main.wesl")));
+
+        let found = definition(&mut analyzer, &mut events, &mut [&mut editor], "f()");
+
+        assert_file(found, "größe/b.wesl", lib, "f");
+    }
+
+    #[test]
+    fn a_definition_leads_to_another_open_document() {
+        let dir = folder(&[("main.wesl", MAIN), ("lib.wesl", F)]);
+        let (mut analyzer, mut events, mut main) = open(&dir, MAIN);
+        // The open document counts, not the file.
+        let mut lib = CodeEditor::new(format!("// moved\n{F}"));
+        analyzer.attach(&mut lib, &Location::Folder(path("lib.wesl")));
+
+        let found = definition(
+            &mut analyzer,
+            &mut events,
+            &mut [&mut main, &mut lib],
+            "f()",
+        );
+
+        let Definition::Open(open) = found else {
+            panic!("not in an open document: {found:?}");
+        };
+        assert_eq!(open.doc_id(), lib.document().doc_id());
+        analyzer.jump(&mut lib, open.clone());
+        assert_eq!(lib.selection(), 12..13);
+
+        // An edit since the server answered may have moved the definition.
+        let _ = lib.update(Event::Editor(Action::Type('x')), iced::time::Instant::now());
+        let before = lib.selection();
+        analyzer.jump(&mut lib, open);
+        assert_eq!(lib.selection(), before);
+    }
+
+    #[test]
+    fn definitions_lead_into_the_generated_packages() {
+        let (mut analyzer, mut events) = Analyzer::start(Workspace::Scratch);
+        let package = Program::project("", radius(), None).uniforms_package();
+        analyzer.set_uniforms(&package);
+        let mut editor = CodeEditor::new(
+            "import uniforms::customs;\n\
+             fn mainBulin(pixel: bulin::Pixel) -> vec4<f32> {\n\
+                 return vec4<f32>(customs.radius);\n\
+             }\n",
+        );
+        analyzer.attach(&mut editor, &Location::Untitled);
+
+        let pixel = definition(&mut analyzer, &mut events, &mut [&mut editor], "Pixel");
+        let radius = definition(&mut analyzer, &mut events, &mut [&mut editor], "radius");
+
+        let source = crate::core::program::BULIN_PACKAGE_SOURCE;
+        assert_file(pixel, ".bulin/bulin/package.wesl", source, "Pixel");
+        assert_file(radius, ".bulin/uniforms/package.wesl", &package, "radius");
     }
 
     #[test]
@@ -553,7 +754,9 @@ mod tests {
             assert!(Instant::now() < deadline, "no error diagnostic within 30 s");
 
             match events.next().now_or_never() {
-                Some(Some(event)) => analyzer.receive(event, &mut [&mut editor]),
+                Some(Some(event)) => {
+                    let _ = analyzer.receive(event, &mut [&mut editor]);
+                }
                 Some(None) => panic!("the server stopped"),
                 None => thread::sleep(Duration::from_millis(10)),
             }
@@ -643,7 +846,9 @@ mod tests {
         let errors = loop {
             assert!(Instant::now() < deadline, "no error diagnostic within 30 s");
             match events.next().now_or_never() {
-                Some(Some(event)) => analyzer.receive(event, &mut [&mut editor]),
+                Some(Some(event)) => {
+                    let _ = analyzer.receive(event, &mut [&mut editor]);
+                }
                 Some(None) => panic!("the server stopped"),
                 None => thread::sleep(Duration::from_millis(10)),
             }
@@ -683,7 +888,9 @@ mod tests {
                 }
                 assert!(Instant::now() < deadline, "errors still {any} after 30 s");
                 match events.next().now_or_never() {
-                    Some(Some(event)) => analyzer.receive(event, &mut [editor]),
+                    Some(Some(event)) => {
+                        let _ = analyzer.receive(event, &mut [editor]);
+                    }
                     Some(None) => panic!("the server stopped"),
                     None => thread::sleep(Duration::from_millis(10)),
                 }

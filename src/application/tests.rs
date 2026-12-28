@@ -1739,6 +1739,70 @@ const FILE_ACTIONS: [menu::Message; 4] = [
     menu::Message::SaveFileAs,
 ];
 
+/// Shows the first `name` of the file `file`, whose text is `text`, as Go to Definition does.
+fn show(driver: &mut Driver, file: &str, text: &str, name: &str) {
+    let at = text.find(name).unwrap() as u32;
+    let span = analyzer::Span::Bytes(at..at + name.len() as u32);
+    let _ = driver
+        .app
+        .show(analyzer::Definition::File(path(file), span));
+    // The tabs follow the documents after every message.
+    driver.update(Message::DismissNotice);
+}
+
+#[test]
+fn a_definition_opens_its_file_in_the_temporary_tab() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+
+    show(&mut driver, "lib.wesl", LIB, "shade");
+    assert_eq!(tabs(&driver), ["main.wesl", "lib.wesl"]);
+    assert_eq!(driver.document().selected(), "shade");
+    let id = driver.app.documents.active().unwrap().0;
+    assert!(driver.app.documents.is_temporary(id));
+
+    show(&mut driver, "other.wesl", OTHER, "unused");
+    assert_eq!(tabs(&driver), ["main.wesl", "other.wesl"]);
+    show(&mut driver, "main.wesl", MAIN, "mainBulin");
+    assert_eq!(tabs(&driver), ["other.wesl", "main.wesl"], "it is open");
+    assert_eq!(driver.document().selected(), "mainBulin");
+}
+
+#[test]
+fn a_definition_waits_for_its_file_to_be_read() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    let file = ".bulin/bulin/package.wesl";
+    let text = core::program::BULIN_PACKAGE_SOURCE;
+
+    show(&mut driver, file, text, "Pixel");
+    assert_eq!(tabs(&driver), ["main.wesl"], "bulin's files are read first");
+    driver.update(Message::Folder(folder::Message::Opened {
+        session: driver.app.sessions,
+        path: path(file),
+        result: Ok(text.to_owned()),
+    }));
+
+    assert_eq!(tabs(&driver), ["main.wesl", "package.wesl"]);
+    assert_eq!(driver.document().selected(), "Pixel");
+}
+
+#[test]
+fn a_definition_found_behind_a_question_shows_nothing() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    driver.type_text("x");
+    driver.update(Message::CloseRequested);
+    assert!(driver.app.prompt.is_some());
+
+    show(&mut driver, "lib.wesl", LIB, "shade");
+
+    assert_eq!(tabs(&driver), ["main.wesl"]);
+}
+
 /// The names of the open tabs' documents, the active one last.
 fn tabs(driver: &Driver) -> Vec<String> {
     let documents = &driver.app.documents;

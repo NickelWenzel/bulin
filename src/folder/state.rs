@@ -13,7 +13,7 @@ use iced::{Element, Subscription, Task};
 use super::queue::{Op, Queue, Write, within};
 use super::{Error, Handle, Watched, create_dir, read, remove, rename, scan_dir, stream, write};
 use crate::action::Action;
-use crate::analyzer::Analyzer;
+use crate::analyzer::{Analyzer, Span};
 
 use crate::core::folder::{
     Change, DEPENDENCY_LINES, Effect, Entry, Expect, Kind, MANIFEST, Mirror, Path, SETTINGS,
@@ -53,8 +53,9 @@ pub struct State {
     /// The modules the last compile read, `None` when it failed before telling.
     read: Option<BTreeSet<Module>>,
     explorer: explorer::State,
-    /// The file being read to be opened, until a later open supersedes it.
-    opening: Option<Path>,
+    /// The file being read to be opened, with what to select in it, until a later open supersedes
+    /// it.
+    opening: Option<(Path, Option<Span>)>,
     /// Whether the file being read opens to stay.
     is_kept: bool,
     /// The file the user clicked last in the explorer and when, which tells a double click.
@@ -359,11 +360,11 @@ impl State {
                             },
                         );
                         self.is_kept = is_double;
-                        Action::task(self.open(path, documents, analyzer, settings))
+                        Action::task(self.open(path, None, documents, analyzer, settings))
                     }
                     Some(explorer::Instruction::Keep(path)) => {
                         self.is_kept = true;
-                        Action::task(self.open(path, documents, analyzer, settings))
+                        Action::task(self.open(path, None, documents, analyzer, settings))
                     }
                     Some(explorer::Instruction::SetMain(path)) => {
                         if let Err(error) = Module::of(self.root.as_ref(), &path) {
@@ -535,14 +536,18 @@ impl State {
                 Some(_) | None => Action::none(),
             },
             Message::Opened { path, result, .. } => {
-                if self.opening.take_if(|opening| *opening == path).is_none() {
+                let Some((_, span)) = self.opening.take_if(|(opening, _)| *opening == path) else {
                     return Action::none();
-                }
+                };
                 match result {
-                    Ok(text) => {
-                        self.show(path, &text, documents, analyzer, settings);
-                        Action::none()
-                    }
+                    Ok(text) => Action::task(self.show(
+                        path,
+                        &text,
+                        span.as_ref(),
+                        documents,
+                        analyzer,
+                        settings,
+                    )),
                     Err(error) => {
                         *notice = Some(format!("Could not open {path}: {error}"));
                         Action::none()
@@ -609,11 +614,26 @@ impl State {
         self.push(Op::Remove { handle, path })
     }
 
+    /// Shows `span` of the folder file `path`, which opens until the next file does unless it is
+    /// open already.
+    pub fn show_span(
+        &mut self,
+        path: Path,
+        span: Span,
+        documents: &mut documents::State,
+        analyzer: &mut Analyzer,
+        settings: &core::Settings,
+    ) -> Task<Message> {
+        self.is_kept = false;
+        self.open(path, Some(span), documents, analyzer, settings)
+    }
+
     /// Opens the folder file `path`, or turns to it when it is open, reading it first unless its text
-    /// is known.
+    /// is known. With a `span` to select, the editor takes focus.
     fn open(
         &mut self,
         path: Path,
+        span: Option<Span>,
         documents: &mut documents::State,
         analyzer: &mut Analyzer,
         settings: &core::Settings,
@@ -624,7 +644,7 @@ impl State {
             if self.is_kept {
                 documents.keep(id);
             }
-            return Task::none();
+            return select(&path, span.as_ref(), documents, analyzer);
         }
         // A queued write holds newer text than storage does.
         let text = self
@@ -633,11 +653,10 @@ impl State {
             .or_else(|| self.mirror.files().get(&path).map(String::as_str))
             .map(str::to_owned);
         if let Some(text) = text {
-            self.show(path, &text, documents, analyzer, settings);
-            return Task::none();
+            return self.show(path, &text, span.as_ref(), documents, analyzer, settings);
         }
 
-        self.opening = Some(path.clone());
+        self.opening = Some((path.clone(), span));
         let session = self.session;
         Task::perform(read(self.handle.clone(), path.clone()), move |result| {
             Message::Opened {
@@ -653,16 +672,18 @@ impl State {
         &self,
         path: Path,
         text: &str,
+        span: Option<&Span>,
         documents: &mut documents::State,
         analyzer: &mut Analyzer,
         settings: &core::Settings,
-    ) {
-        let location = document::Location::Folder(path);
+    ) -> Task<Message> {
+        let location = document::Location::Folder(path.clone());
         let _ = if self.is_kept {
             documents.open(location, text, analyzer, settings)
         } else {
             documents.open_temporarily(location, text, analyzer, settings)
         };
+        select(&path, span, documents, analyzer)
     }
 
     /// Keeps changes on disk from touching the documents while the user answers a question.
@@ -1073,6 +1094,20 @@ impl State {
             }
         }
     }
+}
+
+/// Selects `span` in the open folder file `path` and gives its editor focus, if there is one.
+fn select(
+    path: &Path,
+    span: Option<&Span>,
+    documents: &mut documents::State,
+    analyzer: &mut Analyzer,
+) -> Task<Message> {
+    let (Some(span), Some(document)) = (span, documents.at_mut(path)) else {
+        return Task::none();
+    };
+    document.select(span, analyzer);
+    document.focus()
 }
 
 /// Watches the folder at `handle` for the `session`th opening: first a scan of its files, then
