@@ -106,6 +106,12 @@ impl State {
         self.waiting.store(true, Ordering::Relaxed);
     }
 
+    /// The program that shows.
+    #[cfg(test)]
+    pub fn wgsl(&self) -> &str {
+        &self.compiled.wgsl
+    }
+
     /// Why the shader doesn't run, in one line.
     #[cfg(test)]
     pub fn error(&self) -> Option<&str> {

@@ -11,6 +11,35 @@ impl Application {
             Subscription::none()
         };
 
+        // The listener takes no captures, so the chords come with each event. Releasing a modifier
+        // first still leaves the key held.
+        let chords = self
+            .settings
+            .keybindings
+            .chords(core::settings::Command::PreviewTab);
+        let preview_ended = event::listen_with(|event, _status, _window| match event {
+            Event::Keyboard(keyboard::Event::KeyReleased { .. })
+            | Event::Window(window::Event::Unfocused) => Some(event),
+            _ => None,
+        })
+        .with(chords)
+        .filter_map(|(chords, event)| match event {
+            Event::Keyboard(keyboard::Event::KeyReleased {
+                key,
+                physical_key,
+                modifiers,
+                ..
+            }) => {
+                let released = settings::keymap::chord(&key, physical_key, modifiers)?;
+                chords
+                    .iter()
+                    .any(|chord| chord.key == released.key)
+                    .then_some(Message::PreviewTabEnded)
+            }
+            // Its release goes to another window.
+            _ => Some(Message::PreviewTabEnded),
+        });
+
         // The chord being recorded must reach no shortcut, no editor and not the Escape that
         // closes the modal. The clock and the unload warning take no keys, so they keep running.
         if let Some(Modal::Settings(state)) = &self.modal
@@ -21,6 +50,7 @@ impl Application {
                 state.subscription().map(Message::Settings),
                 self.uniforms.subscription().map(Message::Uniforms),
                 unload_warning,
+                preview_ended,
             ]);
         }
 
@@ -103,6 +133,7 @@ impl Application {
             unload_warning,
             escape,
             shortcuts,
+            preview_ended,
             chord,
             self.menu.subscription().map(Message::Menu),
             self.titlebar.subscription().map(Message::Titlebar),

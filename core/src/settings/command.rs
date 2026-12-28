@@ -40,6 +40,9 @@ pub enum Command {
     ShowPreview,
     ShowUniforms,
     ShowMain,
+    SetMain,
+    /// Lasts while its key is held.
+    PreviewTab,
     OpenSettings,
     Undo,
     Redo,
@@ -96,7 +99,7 @@ pub const SHADOWED: [&str; 36] = [
 ];
 
 impl Command {
-    pub const ALL: [Command; 44] = [
+    pub const ALL: [Command; 46] = [
         Command::NewFile,
         Command::OpenFile,
         Command::SaveFileAs,
@@ -129,6 +132,8 @@ impl Command {
         Command::ShowPreview,
         Command::ShowUniforms,
         Command::ShowMain,
+        Command::SetMain,
+        Command::PreviewTab,
         Command::OpenSettings,
         Command::Undo,
         Command::Redo,
@@ -157,6 +162,8 @@ impl Command {
             Self::CloseFolder => "Close Folder",
             Self::OpenRecent => "Open Recent",
             Self::ShowMain => "Show Main Shader",
+            Self::SetMain => "Set Tab as Main Shader",
+            Self::PreviewTab => "Preview Tab While Held",
             Self::OpenSettings => "Open Settings",
             Self::FocusMenuBar => "Focus Menu Bar",
             Self::ToggleInlayHints => "Toggle Inlay Hints",
@@ -215,6 +222,8 @@ impl Command {
             Self::OpenRecent if cfg!(target_arch = "wasm32") => &["alt+r"],
             Self::OpenRecent => &["ctrl+r"],
             Self::ShowMain => &["ctrl+alt+m"],
+            Self::SetMain => &["ctrl+shift+alt+m"],
+            Self::PreviewTab => &["f9"],
             Self::OpenSettings => &["ctrl+,"],
             Self::FocusMenuBar => &["f10"],
             Self::ToggleInlayHints => &["ctrl+alt+i"],
@@ -274,6 +283,8 @@ impl Command {
                 | Self::CloseFolder
                 | Self::OpenRecent
                 | Self::ShowMain
+                | Self::SetMain
+                | Self::PreviewTab
                 | Self::OpenSettings
                 | Self::FocusMenuBar
                 | Self::ToggleInlayHints
