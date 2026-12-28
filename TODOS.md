@@ -8,6 +8,10 @@
 ## Uniforms enhancements
 
 - ❌ Add matrix inputs via translation, scale, sheer and draggable coordinate system for rotation
+- ❌ Add special uniforms for mouse position and movement, similar to time
+- ❌ Add uniform for resolution:
+  - Resultion should be configurable by the user
+  - Preview screen ratio should be lockable freely and dependent on resolution
 
 ## Include shader code functions
 
@@ -43,9 +47,3 @@
 ## Time
 
 - ❌ `time` is an f32 of seconds, which loses sub-millisecond precision after hours of running; wrap it or pass it split
-
-## Layout
-
-- ✅ Visual separation of folder and editor widget
-- ✅ icons depending on file types
-- ✅ folder tree with clearer structure
