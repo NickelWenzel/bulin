@@ -18,6 +18,8 @@ fn main() -> iced::Result {
     )
     // A close request first asks about unsaved work and waits for the folder's writes.
     .exit_on_close_request(false)
+    // The app draws its own window bar, which holds the menus.
+    .decorations(!Application::DRAWS_WINDOW_BAR)
     .title(Application::title)
     .theme(Application::theme)
     .settings(Application::settings())

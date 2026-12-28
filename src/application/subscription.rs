@@ -18,6 +18,7 @@ impl Application {
             && state.is_recording()
         {
             return Subscription::batch([
+                self.titlebar.subscription().map(Message::Titlebar),
                 state.subscription().map(Message::Settings),
                 self.uniforms.subscription().map(Message::Uniforms),
                 unload_warning,
@@ -81,6 +82,7 @@ impl Application {
             unload_warning,
             escape,
             shortcuts,
+            self.titlebar.subscription().map(Message::Titlebar),
             window::close_requests().map(|_| Message::CloseRequested),
         ])
     }

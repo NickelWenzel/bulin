@@ -27,6 +27,7 @@ use crate::menu;
 use crate::project;
 use crate::prompt::{Answer, Prompt};
 use crate::settings;
+use crate::titlebar;
 
 const MAIN: &str = "import package::lib::shade;\n\
     fn mainBulin(pixel: bulin::Pixel) -> vec4<f32> {\n\
@@ -2543,4 +2544,15 @@ fn creating_an_existing_file_reports_it() {
         assert!(listing.contains(&entry), "{listing:?}");
     }
     assert_eq!(driver.app.notice, None);
+}
+
+#[test]
+fn the_window_bar_asks_about_unsaved_work_before_closing() {
+    let mut driver = Driver::new();
+    driver.type_text("// edited\n");
+
+    driver.update(Message::Titlebar(titlebar::Message::Close));
+
+    assert!(!driver.exits());
+    assert!(driver.app.prompt.is_some());
 }
