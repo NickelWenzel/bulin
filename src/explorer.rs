@@ -1,21 +1,35 @@
 //! The sidebar listing an open folder: directories expand when clicked and are listed only then,
-//! each file opens as the document or becomes the main file, and files and directories are
-//! created, renamed inline and deleted.
+//! and files open as the document. A context menu creates, renames and deletes files and
+//! directories and chooses the main file.
 
-use std::collections::{BTreeMap, btree_map};
+use std::collections::BTreeMap;
 
-use iced::advanced::text::Position;
-use iced::widget::{self, button, column, container, operation, row, scrollable, text, text_input};
-use iced::{Center, Element, Fill, Task, padding};
+use iced::advanced::text::{Position, Renderer as _};
+use iced::keyboard::{self, key};
+use iced::widget::{
+    self, button, column, container, mouse_area, operation, row, rule, scrollable, space, text,
+    text_input,
+};
+use iced::{
+    Center, Element, Fill, Font, Renderer, Subscription, Task, Theme, border, font, padding,
+};
 
 use crate::action::Action;
+use crate::control::context::context;
+use crate::control::outside::outside;
 use crate::core::folder::{Change, Entry, Kind, Path};
 
 /// How wide the sidebar is.
-const WIDTH: f32 = 320.0;
+const WIDTH: f32 = 260.0;
+
+/// The height of the header and of each entry's row.
+const ROW_HEIGHT: f32 = 22.0;
 
 /// How far each level of directories is indented.
-const INDENT: f32 = 12.0;
+const INDENT: f32 = 8.0;
+
+/// The space before an entry's name, which holds a directory's chevron.
+const CHEVRON: f32 = 18.0;
 
 /// The name a new file starts with: `.wesl`, since the language server flags imports in `.wgsl`
 /// files.
@@ -32,6 +46,20 @@ pub struct State {
     editing: Option<Edit>,
     /// Why the name submitted last can't be used, until it is edited.
     problem: Option<String>,
+    /// What the open context menu is for, while one is open.
+    menu: Option<Target>,
+    /// The entry clicked last, which the keys act on. It may be gone or hidden by now.
+    selected: Option<Path>,
+    /// Whether the last press was on the explorer, so it takes the keys no widget does.
+    focused: bool,
+}
+
+/// What a context menu is for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Target {
+    /// The folder itself.
+    Folder,
+    Entry(Entry),
 }
 
 /// A name being typed for a new entry or an existing one.
@@ -63,6 +91,16 @@ pub enum Message {
     Edited(String),
     Submit,
     Cancel,
+    /// The user pressed a button outside the input, which submits a name they typed and cancels
+    /// one that doesn't work.
+    Left,
+    OpenMenu(Target),
+    CloseMenu,
+    /// Start renaming the selected entry.
+    RenameSelected,
+    DeleteSelected,
+    /// The user pressed a button outside the explorer.
+    Blurred,
 }
 
 pub enum Instruction {
@@ -87,37 +125,37 @@ impl State {
             listings: BTreeMap::from([(None, None)]),
             editing: None,
             problem: None,
+            menu: None,
+            selected: None,
+            focused: false,
         }
     }
 
     pub fn update(&mut self, message: Message) -> Action<Instruction, Message> {
+        // Whatever the user does next, the menu had its turn. Leaving the input can arrive after the
+        // same press opened a menu.
+        if !matches!(message, Message::Left) {
+            self.menu = None;
+        }
+
         match message {
-            Message::Toggle(dir) => match self.listings.entry(Some(dir.clone())) {
-                btree_map::Entry::Vacant(vacant) => {
-                    vacant.insert(None);
-                    Action::instruction(Instruction::Expand(dir))
-                }
-                btree_map::Entry::Occupied(_) => {
+            Message::Toggle(dir) => {
+                self.select(&dir);
+                if self.listings.contains_key(&Some(dir.clone())) {
                     self.collapse(&dir);
                     Action::none()
+                } else {
+                    self.expand(dir)
                 }
-            },
-            Message::Open(path) => Action::instruction(Instruction::Open(path)),
-            Message::SetMain(path) => Action::instruction(Instruction::SetMain(path)),
-            Message::NewFile(parent) => self.edit(Edit::New {
-                parent,
-                kind: Kind::File,
-                name: UNTITLED.to_owned(),
-            }),
-            Message::NewFolder(parent) => self.edit(Edit::New {
-                parent,
-                kind: Kind::Dir,
-                name: String::new(),
-            }),
-            Message::Rename(from) => {
-                let name = from.name().to_owned();
-                self.edit(Edit::Rename { from, name })
             }
+            Message::Open(path) => {
+                self.select(&path);
+                Action::instruction(Instruction::Open(path))
+            }
+            Message::SetMain(path) => Action::instruction(Instruction::SetMain(path)),
+            Message::NewFile(parent) => self.create(parent, Kind::File, UNTITLED),
+            Message::NewFolder(parent) => self.create(parent, Kind::Dir, ""),
+            Message::Rename(from) => self.rename(from),
             Message::Delete(path) => Action::instruction(Instruction::Delete(path)),
             Message::Edited(typed) => {
                 if let Some(Edit::New { name, .. } | Edit::Rename { name, .. }) = &mut self.editing
@@ -127,36 +165,38 @@ impl State {
                 self.problem = None;
                 Action::none()
             }
-            Message::Submit => {
-                let Some(edit) = &self.editing else {
-                    return Action::none();
-                };
-                let (parent, name) = match edit {
-                    Edit::New { parent, name, .. } => (parent.clone(), name),
-                    Edit::Rename { from, name } => (from.parent(), name),
-                };
-                let path = match named(parent.as_ref(), name) {
-                    Ok(path) => path,
-                    Err(problem) => {
-                        self.problem = Some(problem);
-                        return Action::none();
-                    }
-                };
-                let instruction = match self.editing.take() {
-                    Some(Edit::New { kind, .. }) => Some(Instruction::Create { path, kind }),
-                    // The same name moves nothing.
-                    Some(Edit::Rename { from, .. }) if from == path => None,
-                    Some(Edit::Rename { from, .. }) => Some(Instruction::Rename { from, to: path }),
-                    None => None,
-                };
-                Action {
-                    instruction,
-                    task: Task::none(),
-                }
-            }
+            Message::Submit => self.submit(),
             Message::Cancel => {
-                self.editing = None;
-                self.problem = None;
+                self.stop_editing();
+                Action::none()
+            }
+            Message::Left => {
+                let untouched =
+                    matches!(&self.editing, Some(Edit::New { name, .. }) if name == UNTITLED);
+                let action = if untouched {
+                    Action::none()
+                } else {
+                    self.submit()
+                };
+                self.stop_editing();
+                action
+            }
+            Message::OpenMenu(target) => {
+                self.menu = Some(target);
+                self.focused = true;
+                Action::none()
+            }
+            Message::CloseMenu => Action::none(),
+            Message::RenameSelected => match self.changeable() {
+                Some(path) => self.rename(path),
+                None => Action::none(),
+            },
+            Message::DeleteSelected => match self.changeable() {
+                Some(path) => Action::instruction(Instruction::Delete(path)),
+                None => Action::none(),
+            },
+            Message::Blurred => {
+                self.focused = false;
                 Action::none()
             }
         }
@@ -218,26 +258,167 @@ impl State {
         self.listings.get(&dir.cloned())?.as_deref()
     }
 
-    /// The sidebar, highlighting `document`, the open file, and marking `main`, the main file.
-    pub fn view(&self, document: Option<&Path>, main: Option<&Path>) -> Element<'_, Message> {
-        let header = row![
-            text("Files").size(14).width(Fill),
-            action("+ File", Message::NewFile(None)),
-            action("+ Folder", Message::NewFolder(None)),
-        ]
-        .spacing(5)
-        .align_y(Center);
-        let mut rows = vec![header.into()];
+    /// The sidebar of the folder `name`, highlighting `document`, the open file, and marking
+    /// `main`, the main file.
+    pub fn view<'a>(
+        &'a self,
+        name: &'a str,
+        document: Option<&Path>,
+        main: Option<&Path>,
+    ) -> Element<'a, Message> {
+        let header = container(
+            text(name)
+                .size(12)
+                .font(Font {
+                    weight: font::Weight::Bold,
+                    ..Font::DEFAULT
+                })
+                .wrapping(text::Wrapping::None)
+                .ellipsis(text::Ellipsis::End),
+        )
+        .padding([0, 8])
+        .center_y(ROW_HEIGHT);
+
+        let mut rows = Vec::new();
         if let Some(Edit::New { parent: None, .. }) = &self.editing {
             rows.push(self.input(0));
         }
         self.rows(None, 0, document, main, &mut rows);
 
-        container(scrollable(column(rows).spacing(2)).height(Fill))
+        let sidebar = container(column![header, scrollable(column(rows)).height(Fill)])
             .width(WIDTH)
             .height(Fill)
-            .padding(10)
-            .into()
+            .style(|theme: &Theme| container::Style {
+                background: Some(theme.palette().background.weakest.color.into()),
+                ..container::Style::default()
+            });
+        // A row takes the presses on itself, so what arrives here is on none.
+        let sidebar = mouse_area(sidebar).on_right_press(Message::OpenMenu(Target::Folder));
+        let sidebar = context(
+            sidebar,
+            self.menu.as_ref().map(|target| menu(target, main)),
+            Message::CloseMenu,
+        );
+
+        if self.focused {
+            outside(sidebar, Message::Blurred).into()
+        } else {
+            sidebar.into()
+        }
+    }
+
+    /// The keys that act on the explorer: Escape gives up the name being typed, and while the
+    /// explorer has the focus, F2 renames the selected entry and Delete deletes it.
+    pub fn subscription(&self) -> Subscription<Message> {
+        // Neither the input nor the rest of the window captures these keys, so they arrive here.
+        if self.editing.is_some() {
+            keyboard::listen().filter_map(|event| match event {
+                keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(key::Named::Escape),
+                    ..
+                } => Some(Message::Cancel),
+                _ => None,
+            })
+        } else if self.focused && self.menu.is_none() {
+            keyboard::listen().filter_map(|event| match event {
+                keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(key::Named::F2),
+                    ..
+                } => Some(Message::RenameSelected),
+                keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(key::Named::Delete),
+                    ..
+                } => Some(Message::DeleteSelected),
+                _ => None,
+            })
+        } else {
+            Subscription::none()
+        }
+    }
+
+    /// Makes the clicked entry `path` the one the keys act on.
+    fn select(&mut self, path: &Path) {
+        self.selected = Some(path.clone());
+        self.focused = true;
+    }
+
+    /// The selected entry when it shows and isn't bulin's own.
+    fn changeable(&self) -> Option<Path> {
+        let path = self.selected.as_ref()?;
+        let entries = self.listings.get(&path.parent())?.as_ref()?;
+        (!is_generated(path) && entries.iter().any(|entry| entry.path == *path))
+            .then(|| path.clone())
+    }
+
+    /// Shows `dir` as expanded and asks for its listing.
+    fn expand(&mut self, dir: Path) -> Action<Instruction, Message> {
+        self.listings.insert(Some(dir.clone()), None);
+        Action::instruction(Instruction::Expand(dir))
+    }
+
+    /// Starts naming a new entry of `parent`, which expands to show it.
+    fn create(
+        &mut self,
+        parent: Option<Path>,
+        kind: Kind,
+        name: &str,
+    ) -> Action<Instruction, Message> {
+        let expanded = match &parent {
+            Some(dir) if !self.listings.contains_key(&parent) => self.expand(dir.clone()),
+            Some(_) | None => Action::none(),
+        };
+        let edited = self.edit(Edit::New {
+            parent,
+            kind,
+            name: name.to_owned(),
+        });
+        Action {
+            instruction: expanded.instruction,
+            task: edited.task,
+        }
+    }
+
+    /// Starts typing a new name for `from`.
+    fn rename(&mut self, from: Path) -> Action<Instruction, Message> {
+        let name = from.name().to_owned();
+        self.edit(Edit::Rename { from, name })
+    }
+
+    /// Asks for what the typed name is for, or says why it can't be used and keeps the input.
+    fn submit(&mut self) -> Action<Instruction, Message> {
+        let Some(edit) = &self.editing else {
+            return Action::none();
+        };
+        let (parent, name) = match edit {
+            Edit::New { parent, name, .. } => (parent.clone(), name),
+            Edit::Rename { from, name } => (from.parent(), name),
+        };
+        let path = match named(parent.as_ref(), name) {
+            Ok(path) => path,
+            Err(problem) => {
+                self.problem = Some(problem);
+                return Action::none();
+            }
+        };
+        let instruction = match self.editing.take() {
+            Some(Edit::New { kind, .. }) => Some(Instruction::Create { path, kind }),
+            // The same name moves nothing.
+            Some(Edit::Rename { from, .. }) if from == path => None,
+            Some(Edit::Rename { from, .. }) => {
+                self.selected = Some(path.clone());
+                Some(Instruction::Rename { from, to: path })
+            }
+            None => None,
+        };
+        Action {
+            instruction,
+            task: Task::none(),
+        }
+    }
+
+    fn stop_editing(&mut self) {
+        self.editing = None;
+        self.problem = None;
     }
 
     /// Starts typing the name `edit` holds, in a focused input with the name's stem selected.
@@ -283,83 +464,91 @@ impl State {
         let Some(Some(entries)) = self.listings.get(&dir.cloned()) else {
             return;
         };
-        let indent = padding::left(f32::from(depth) * INDENT);
 
         for entry in entries {
             if matches!(&self.editing, Some(Edit::Rename { from, .. }) if *from == entry.path) {
                 rows.push(self.input(depth));
-                continue;
+            } else {
+                rows.push(self.entry(entry, depth, document, main));
             }
-            let name = entry.path.name();
-            // bulin writes these files itself, so they are left as they are.
-            let generated = is_generated(&entry.path);
-            let changes = (!generated).then(|| {
-                row![
-                    action("Rename", Message::Rename(entry.path.clone())),
-                    action("Delete", Message::Delete(entry.path.clone())),
-                ]
-                .spacing(2)
-            });
-            match entry.kind {
-                Kind::Dir => {
-                    let expanded = self.listings.contains_key(&Some(entry.path.clone()));
-                    let marker = if expanded { '-' } else { '+' };
-                    let toggle = button(text!("{marker} {name}/").size(14))
-                        .style(button::text)
-                        .width(Fill)
-                        .on_press(Message::Toggle(entry.path.clone()));
-                    let create = (!generated).then(|| {
-                        row![
-                            action("+ File", Message::NewFile(Some(entry.path.clone()))),
-                            action("+ Folder", Message::NewFolder(Some(entry.path.clone()))),
-                        ]
-                        .spacing(2)
-                    });
-                    rows.push(
-                        row![toggle]
-                            .push(create)
-                            .push(changes)
-                            .spacing(2)
-                            .align_y(Center)
-                            .padding(indent)
-                            .into(),
-                    );
-                    if matches!(&self.editing, Some(Edit::New { parent: Some(parent), .. }) if *parent == entry.path)
-                    {
-                        rows.push(self.input(depth + 1));
-                    }
-                    if expanded {
-                        self.rows(Some(&entry.path), depth + 1, document, main, rows);
-                    }
+            if entry.kind == Kind::Dir {
+                if matches!(&self.editing, Some(Edit::New { parent: Some(parent), .. }) if *parent == entry.path)
+                {
+                    rows.push(self.input(depth + 1));
                 }
-                Kind::File => {
-                    let open = document == Some(&entry.path);
-                    let file = button(text(name).size(14))
-                        .style(move |theme, status| {
-                            if open {
-                                button::primary(theme, status)
-                            } else {
-                                button::text(theme, status)
-                            }
-                        })
-                        .width(Fill)
-                        .on_press(Message::Open(entry.path.clone()));
-                    let role: Element<'a, Message> = if main == Some(&entry.path) {
-                        text("main").size(12).into()
-                    } else {
-                        action("Set as main", Message::SetMain(entry.path.clone()))
-                    };
-                    rows.push(
-                        row![file, role]
-                            .push(changes)
-                            .spacing(5)
-                            .align_y(Center)
-                            .padding(indent)
-                            .into(),
-                    );
-                }
+                self.rows(Some(&entry.path), depth + 1, document, main, rows);
             }
         }
+    }
+
+    /// The row of `entry`, indented `depth` levels.
+    fn entry<'a>(
+        &self,
+        entry: &'a Entry,
+        depth: u16,
+        document: Option<&Path>,
+        main: Option<&Path>,
+    ) -> Element<'a, Message> {
+        let path = &entry.path;
+        let (marker, on_press): (Element<'a, Message>, Message) = match entry.kind {
+            Kind::Dir => (
+                chevron(self.listings.contains_key(&Some(path.clone()))),
+                Message::Toggle(path.clone()),
+            ),
+            Kind::File => (
+                space::horizontal().width(CHEVRON).into(),
+                Message::Open(path.clone()),
+            ),
+        };
+        let name = text(path.name())
+            .size(13)
+            .width(Fill)
+            .wrapping(text::Wrapping::None)
+            .ellipsis(text::Ellipsis::End);
+        let role = (main == Some(path)).then(|| text("main").size(11));
+
+        let selected = self.focused && self.selected.as_ref() == Some(path);
+        let open = document == Some(path);
+        let targeted = matches!(&self.menu, Some(Target::Entry(target)) if target == entry);
+        // bulin writes these files itself, so they stand back.
+        let generated = is_generated(path);
+        let row = button(row![guides(depth), marker, name].push(role).align_y(Center))
+            .padding([0, 8])
+            .width(Fill)
+            .height(ROW_HEIGHT)
+            .style(move |theme: &Theme, status| {
+                let palette = theme.palette();
+                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                let background = if selected {
+                    Some(palette.primary.weak)
+                } else if open {
+                    Some(palette.background.strong)
+                } else if hovered {
+                    Some(palette.background.weak)
+                } else {
+                    None
+                };
+                let text = background.map_or(palette.background.base.text, |pair| pair.text);
+                button::Style {
+                    background: background.map(|pair| pair.color.into()),
+                    text_color: if generated {
+                        text.scale_alpha(0.6)
+                    } else {
+                        text
+                    },
+                    border: if targeted {
+                        border::color(palette.primary.base.color).width(1)
+                    } else {
+                        border::Border::default()
+                    },
+                    ..button::Style::default()
+                }
+            })
+            .on_press(on_press);
+
+        mouse_area(row)
+            .on_right_press(Message::OpenMenu(Target::Entry(entry.clone())))
+            .into()
     }
 
     /// The input for the name being typed, indented `depth` levels, with why the last one
@@ -369,36 +558,171 @@ impl State {
             Some(Edit::New { name, .. } | Edit::Rename { name, .. }) => name.as_str(),
             None => "",
         };
-        let field = row![
-            text_input("Name", name)
-                .id(widget::Id::new(INPUT))
-                .on_input(Message::Edited)
-                .on_submit(Message::Submit)
-                .size(14)
-                .padding(2),
-            action("Cancel", Message::Cancel),
-        ]
-        .spacing(5)
-        .align_y(Center);
+        let invalid = self.problem.is_some();
+        let field = text_input("Name", name)
+            .id(widget::Id::new(INPUT))
+            .on_input(Message::Edited)
+            .on_submit(Message::Submit)
+            .size(13)
+            .padding([1, 3])
+            .style(move |theme: &Theme, status| {
+                let style = text_input::default(theme, status);
+                let palette = theme.palette();
+                let color = if invalid {
+                    palette.danger.base.color
+                } else {
+                    palette.primary.base.color
+                };
+                text_input::Style {
+                    border: border::color(color).width(1),
+                    ..style
+                }
+            });
+        let problem = self
+            .problem
+            .as_deref()
+            .map(|problem| container(text(problem).size(12).style(text::danger)).padding([2, 4]));
 
-        column![field]
-            .push(
-                self.problem
-                    .as_deref()
-                    .map(|problem| text(problem).size(12).style(text::danger)),
-            )
-            .spacing(2)
-            .padding(padding::left(f32::from(depth) * INDENT))
-            .into()
+        row![
+            guides(depth),
+            space::horizontal().width(CHEVRON - 4.0),
+            outside(column![field].push(problem), Message::Left)
+        ]
+        .padding([0, 8])
+        .into()
     }
 }
 
-/// A small text button sending `message`.
-fn action<'a>(label: &'a str, message: Message) -> Element<'a, Message> {
-    button(text(label).size(12))
-        .style(button::text)
-        .padding([2, 4])
-        .on_press(message)
+/// The arrow before a directory: down when it is `expanded`, right when it isn't.
+fn chevron<'a>(expanded: bool) -> Element<'a, Message> {
+    let icon = if expanded {
+        Renderer::SCROLL_DOWN_ICON
+    } else {
+        Renderer::SCROLL_RIGHT_ICON
+    };
+    text(icon)
+        .font(Renderer::ICON_FONT)
+        .size(10)
+        .width(CHEVRON)
+        .into()
+}
+
+/// The lines leading from an entry `depth` levels down to the directories holding it.
+fn guides<'a>(depth: u16) -> Element<'a, Message> {
+    row((0..depth).map(|_| {
+        // Each line runs down from the middle of its directory's chevron.
+        container(rule::vertical(1).style(rule::weak))
+            .padding(padding::left(6))
+            .width(INDENT)
+            .height(ROW_HEIGHT)
+            .into()
+    }))
+    .into()
+}
+
+/// The context menu for `target`. What can't be done to it is disabled.
+fn menu<'a>(target: &Target, main: Option<&Path>) -> Element<'a, Message> {
+    let (parent, entry) = match target {
+        Target::Folder => (None, None),
+        Target::Entry(entry) => match entry.kind {
+            Kind::Dir => (Some(entry.path.clone()), Some(entry)),
+            Kind::File => (entry.path.parent(), Some(entry)),
+        },
+    };
+    let creatable = !parent.as_ref().is_some_and(is_generated);
+    let create = column![
+        item(
+            "New File...",
+            "",
+            creatable.then(|| Message::NewFile(parent.clone()))
+        ),
+        item(
+            "New Folder...",
+            "",
+            creatable.then(|| Message::NewFolder(parent.clone()))
+        ),
+    ];
+    let role = entry.filter(|entry| entry.kind == Kind::File).map(|entry| {
+        let other = main != Some(&entry.path);
+        column![
+            item(
+                "Set as Main",
+                "",
+                other.then(|| Message::SetMain(entry.path.clone()))
+            ),
+            separator(),
+        ]
+    });
+    let change = entry.map(|entry| {
+        let changeable = !is_generated(&entry.path);
+        column![
+            separator(),
+            item(
+                "Rename...",
+                "F2",
+                changeable.then(|| Message::Rename(entry.path.clone()))
+            ),
+            item(
+                "Delete",
+                "Delete",
+                changeable.then(|| Message::Delete(entry.path.clone()))
+            ),
+        ]
+    });
+
+    column![]
+        .push(role)
+        .push(create)
+        .push(change)
+        .width(200)
+        .padding(4)
+        .into()
+}
+
+/// A menu entry with the key that does the same, sending `message`, or disabled without one.
+fn item<'a>(label: &'a str, shortcut: &'a str, message: Option<Message>) -> Element<'a, Message> {
+    let alpha = if message.is_some() { 0.6 } else { 0.4 };
+    button(
+        row![
+            text(label).size(13).width(Fill),
+            text(shortcut)
+                .size(12)
+                .style(move |theme: &Theme| text::Style {
+                    color: Some(theme.palette().background.base.text.scale_alpha(alpha)),
+                }),
+        ]
+        .align_y(Center),
+    )
+    .padding([3, 10])
+    .style(|theme: &Theme, status| {
+        let palette = theme.palette();
+        let text = palette.background.base.text;
+        let style = button::Style {
+            text_color: text,
+            border: border::rounded(3),
+            ..button::Style::default()
+        };
+        match status {
+            button::Status::Active => style,
+            button::Status::Hovered | button::Status::Pressed => button::Style {
+                background: Some(palette.primary.base.color.into()),
+                text_color: palette.primary.base.text,
+                ..style
+            },
+            button::Status::Disabled => button::Style {
+                text_color: text.scale_alpha(0.4),
+                ..style
+            },
+        }
+    })
+    .on_press_maybe(message)
+    .into()
+}
+
+/// The line between two groups of menu entries.
+fn separator<'a>() -> Element<'a, Message> {
+    container(rule::horizontal(1).style(rule::weak))
+        .padding([4, 0])
         .into()
 }
 
@@ -545,5 +869,92 @@ mod tests {
             Some(&[entry(Kind::File, "a.wesl")][..])
         );
         assert!(!state.listings.contains_key(&Some(path("x"))));
+    }
+
+    #[test]
+    fn naming_a_new_entry_expands_its_directory() {
+        let mut state = State::new();
+        state.listed(None, vec![entry(Kind::Dir, "sub")]);
+        let target = Target::Entry(entry(Kind::Dir, "sub"));
+
+        let _ = state.update(Message::OpenMenu(target.clone()));
+        assert_eq!(state.menu, Some(target));
+        assert!(matches!(
+            state.update(Message::NewFile(Some(path("sub")))).instruction,
+            Some(Instruction::Expand(dir)) if dir == path("sub")
+        ));
+        assert_eq!(state.menu, None, "the menu closes");
+        assert!(state.editing.is_some());
+
+        assert!(
+            state
+                .update(Message::NewFolder(Some(path("sub"))))
+                .instruction
+                .is_none(),
+            "it is expanded already"
+        );
+    }
+
+    #[test]
+    fn leaving_the_input_submits_only_a_typed_name_that_works() {
+        let mut state = State::new();
+        for (start, typed) in [
+            (Message::NewFile(None), None),
+            (Message::NewFolder(None), None),
+            (Message::NewFile(None), Some("a/b")),
+            (Message::Rename(path("a.wesl")), None),
+            (Message::Rename(path("a.wesl")), Some("")),
+        ] {
+            let _ = state.update(start.clone());
+            if let Some(typed) = typed {
+                let _ = state.update(Message::Edited(typed.to_owned()));
+            }
+            assert!(
+                state.update(Message::Left).instruction.is_none(),
+                "{start:?} {typed:?}"
+            );
+            assert!(state.editing.is_none() && state.problem.is_none());
+        }
+
+        let _ = state.update(Message::NewFile(None));
+        let _ = state.update(Message::OpenMenu(Target::Folder));
+        let _ = state.update(Message::Left);
+        assert_eq!(state.menu, Some(Target::Folder), "the press opened it");
+
+        let _ = state.update(Message::Rename(path("a.wesl")));
+        let _ = state.update(Message::Edited("b.wesl".to_owned()));
+        assert!(matches!(
+            state.update(Message::Left).instruction,
+            Some(Instruction::Rename { to, .. }) if to == path("b.wesl")
+        ));
+    }
+
+    #[test]
+    fn the_keys_change_only_an_entry_that_shows() {
+        let mut state = State::new();
+        state.listed(
+            None,
+            vec![entry(Kind::Dir, ".bulin"), entry(Kind::File, "a.wesl")],
+        );
+        assert!(state.update(Message::DeleteSelected).instruction.is_none());
+
+        let _ = state.update(Message::Open(path("a.wesl")));
+        assert!(matches!(
+            state.update(Message::DeleteSelected).instruction,
+            Some(Instruction::Delete(deleted)) if deleted == path("a.wesl")
+        ));
+        let _ = state.update(Message::RenameSelected);
+        assert!(
+            matches!(&state.editing, Some(Edit::Rename { from, .. }) if *from == path("a.wesl"))
+        );
+        let _ = state.update(Message::Cancel);
+
+        state.changed(&Change::Removed(path("a.wesl")));
+        assert!(state.update(Message::DeleteSelected).instruction.is_none());
+
+        let _ = state.update(Message::Toggle(path(".bulin")));
+        assert!(state.update(Message::DeleteSelected).instruction.is_none());
+        let _ = state.update(Message::RenameSelected);
+        assert!(state.editing.is_none(), "bulin's own directory stays");
     }
 }

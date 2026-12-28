@@ -199,15 +199,15 @@ where
     }
 }
 
-/// The open panel of a [`Popover`], laid out in window coordinates.
-struct Overlay<'a, 'b, Message, Renderer> {
-    content: &'b mut Element<'a, Message, Theme, Renderer>,
-    tree: &'b mut Tree,
-    layout: Layout,
-    /// The anchor's bounds in the window.
-    anchor: Rectangle,
-    window: Size,
-    on_dismiss: &'b Message,
+/// An open panel, laid out in window coordinates.
+pub(super) struct Overlay<'a, 'b, Message, Renderer> {
+    pub(super) content: &'b mut Element<'a, Message, Theme, Renderer>,
+    pub(super) tree: &'b mut Tree,
+    pub(super) layout: Layout,
+    /// What opened the panel, in the window. A press there closes the panel and does nothing else.
+    pub(super) anchor: Rectangle,
+    pub(super) window: Size,
+    pub(super) on_dismiss: &'b Message,
 }
 
 impl<Message, Renderer> overlay::Overlay<Message, Theme, Renderer>
