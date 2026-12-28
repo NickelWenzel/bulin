@@ -5,6 +5,7 @@ use iced::widget::{button, column, container, row, text};
 
 use crate::application::Pending;
 use crate::core::folder::Path;
+use crate::theme;
 
 /// A question the user answers before bulin goes on.
 pub enum Prompt {
@@ -81,15 +82,22 @@ impl Prompt {
             ),
         };
 
-        let buttons = row(answers
-            .iter()
-            .map(|(label, answer)| button(text(*label)).on_press(*answer).into()))
+        let buttons = row(answers.iter().map(|(label, answer)| {
+            button(text(*label))
+                .style(match answer {
+                    Answer::Save | Answer::KeepMine => theme::primary,
+                    Answer::Cancel | Answer::Reload => theme::secondary,
+                    Answer::Discard | Answer::Overwrite | Answer::Delete => theme::danger,
+                })
+                .on_press(*answer)
+                .into()
+        }))
         .spacing(10);
 
         container(column![text(question), buttons].spacing(20))
             .width(400)
             .padding(20)
-            .style(container::rounded_box)
+            .style(theme::dialog)
             .into()
     }
 }

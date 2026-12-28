@@ -15,11 +15,12 @@ use iced::{Element, Fill, Subscription, Task};
 use crate::action::Action;
 use crate::core::uniform::{Error, Type};
 use crate::core::{Clock, Uniforms};
+use crate::theme;
 
 use editor::Editor;
 
 /// The height of a uniform's row and its controls.
-const ROW_HEIGHT: f32 = 24.0;
+const ROW_HEIGHT: f32 = theme::CONTROL;
 
 /// The text input of the component being typed. Only one exists at a time.
 const TYPING_ID: widget::Id = widget::Id::new("typing");
@@ -254,12 +255,16 @@ impl State {
         let time = if let Some(clock) = &self.clock {
             row![
                 clock.view().map(Message::Clock),
-                button("X").on_press(Message::RemoveTime)
+                button("X")
+                    .style(theme::primary)
+                    .on_press(Message::RemoveTime)
             ]
         } else {
             row![
                 space::horizontal(),
-                button("Add time").on_press(Message::AddTime)
+                button("Add time")
+                    .style(theme::primary)
+                    .on_press(Message::AddTime)
             ]
         };
 
@@ -267,7 +272,9 @@ impl State {
             self.candidate
                 .view(&self.candidate_check)
                 .map(Message::Candidate),
-            button("+").on_press_maybe(self.candidate_check.is_ok().then_some(Message::Add)),
+            button("+")
+                .style(theme::primary)
+                .on_press_maybe(self.candidate_check.is_ok().then_some(Message::Add)),
         ];
 
         let uniforms = column(self.uniforms.iter().map(|value| {

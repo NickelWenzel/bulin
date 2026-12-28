@@ -4,6 +4,7 @@ use iced::widget::{column, combo_box, row, text, text_input};
 use iced::{Element, Length};
 
 use crate::core::uniform::{Error, Type, Uniforms};
+use crate::theme;
 
 pub struct State {
     types: combo_box::State<Type>,
@@ -40,7 +41,9 @@ impl State {
     /// The input row, with `check`'s complaint about the typed name below it.
     pub fn view<'a>(&'a self, check: &Result<(), Error>) -> Element<'a, Message> {
         let input = row![
-            text_input("Name...", &self.name).on_input(Message::NameChanged),
+            text_input("Name...", &self.name)
+                .on_input(Message::NameChanged)
+                .style(theme::input(check.is_ok() || self.name.is_empty())),
             combo_box(
                 &self.types,
                 "Select type",
@@ -49,7 +52,11 @@ impl State {
             ),
         ];
         let problem = match check {
-            Err(error) if !self.name.is_empty() => Some(text(error.to_string()).size(12)),
+            Err(error) if !self.name.is_empty() => Some(
+                text(error.to_string())
+                    .size(theme::SMALL)
+                    .style(text::danger),
+            ),
             _ => None,
         };
 

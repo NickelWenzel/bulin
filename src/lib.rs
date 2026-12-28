@@ -13,6 +13,7 @@ mod menu;
 mod project;
 mod prompt;
 mod settings;
+mod theme;
 mod uniforms;
 mod viewer;
 

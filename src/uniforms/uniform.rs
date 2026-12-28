@@ -9,6 +9,7 @@ use super::{ROW_HEIGHT, TYPING_ID, Typing};
 use crate::control::{outside, popover, scrub};
 use crate::core::color;
 use crate::core::uniform::{Type, Uniform};
+use crate::theme;
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -58,7 +59,7 @@ pub fn view<'a>(
         }
         Type::Float(_) | Type::VecFloat4(_) => fields::<f32>(uniform, typing, 0.01),
         Type::VecFloat2(_) => {
-            let anchor = button(text("xy").size(14).center().height(Fill))
+            let anchor = button(text("xy").size(theme::BODY).center().height(Fill))
                 .on_press(super::Message::Uniform {
                     name: uniform.name().to_owned(),
                     message: Message::Open,
@@ -76,7 +77,7 @@ pub fn view<'a>(
             .into()
         }
         Type::VecFloat3(_) => {
-            let anchor = button(text("→").size(14).center().height(Fill))
+            let anchor = button(text("→").size(theme::BODY).center().height(Fill))
                 .on_press(super::Message::Uniform {
                     name: uniform.name().to_owned(),
                     message: Message::Open,
@@ -115,7 +116,7 @@ pub fn view<'a>(
                 swatch.into()
             };
             let anchor = button(
-                row![swatch, text(color::hex(rgb, alpha)).size(14)]
+                row![swatch, text(color::hex(rgb, alpha)).size(theme::BODY)]
                     .spacing(6)
                     .height(Fill)
                     .align_y(Center),
@@ -176,20 +177,10 @@ where
                 .id(TYPING_ID)
                 .on_input(super::Message::TypingChanged)
                 .on_submit(super::Message::Submit)
-                .size(14)
+                .size(theme::BODY)
                 .line_height(text::LineHeight::Absolute(ROW_HEIGHT.into()))
                 .padding([0, 6])
-                .style(move |theme: &Theme, status| {
-                    let style = text_input::default(theme, status);
-                    if valid {
-                        style
-                    } else {
-                        text_input::Style {
-                            border: style.border.color(theme.palette().danger.base.color),
-                            ..style
-                        }
-                    }
-                });
+                .style(theme::input(valid));
             return outside::outside(input, super::Message::Submit).into();
         }
 

@@ -33,6 +33,7 @@ use crate::core::library::{self, Id, Upper};
 use crate::core::program::DEFAULT_SOURCE;
 use crate::core::{Project, Uniforms};
 use crate::file;
+use crate::theme;
 
 const DATABASE: &str = "bulin";
 const VERSION: u32 = 1;
@@ -456,19 +457,21 @@ impl Opener {
                             text_input("Name", name)
                                 .on_input(Message::EditChanged)
                                 .on_submit(Message::Confirm),
-                            button("Rename").on_press_maybe(can_rename.then_some(Message::Confirm)),
+                            button("Rename")
+                                .style(theme::primary)
+                                .on_press_maybe(can_rename.then_some(Message::Confirm)),
                             button("Cancel")
-                                .style(button::secondary)
+                                .style(theme::secondary)
                                 .on_press(Message::Cancel),
                         ]
                     }
                     Some(Edit::Delete(id)) if *id == item.id => row![
                         text(format!("Delete {}?", item.name)).width(Fill),
                         button("Delete")
-                            .style(button::danger)
+                            .style(theme::danger)
                             .on_press_maybe((!self.busy).then_some(Message::Confirm)),
                         button("Cancel")
-                            .style(button::secondary)
+                            .style(theme::secondary)
                             .on_press(Message::Cancel),
                     ],
                     Some(Edit::Rename { .. } | Edit::Delete(_)) | None => {
@@ -476,13 +479,15 @@ impl Opener {
                         let can_change = !self.busy && !is_open;
                         row![
                             text(&item.name).width(Fill),
-                            is_open.then(|| text("open").size(14)),
-                            button("Open").on_press(Message::Open(item.clone())),
+                            is_open.then(|| text("open").size(theme::SMALL)),
+                            button("Open")
+                                .style(theme::primary)
+                                .on_press(Message::Open(item.clone())),
                             button("Rename")
-                                .style(button::secondary)
+                                .style(theme::secondary)
                                 .on_press_maybe(can_change.then(|| Message::Rename(item.clone()))),
                             button("Delete")
-                                .style(button::secondary)
+                                .style(theme::secondary)
                                 .on_press_maybe(can_change.then(|| Message::Delete(item.clone()))),
                         ]
                     }
@@ -501,7 +506,9 @@ impl Opener {
             text_input("Name", &self.new_name)
                 .on_input(Message::NameChanged)
                 .on_submit(Message::Create),
-            button(new).on_press_maybe(can_create.then_some(Message::Create)),
+            button(new)
+                .style(theme::primary)
+                .on_press_maybe(can_create.then_some(Message::Create)),
         ]
         .spacing(10);
 
@@ -509,10 +516,17 @@ impl Opener {
             column![
                 text(format!("Imported {}, leaving out:", item.name)),
                 scrollable(
-                    column(notices.iter().map(|notice| text(notice).size(14).into())).spacing(5)
+                    column(
+                        notices
+                            .iter()
+                            .map(|notice| text(notice).size(theme::SMALL).into())
+                    )
+                    .spacing(5)
                 )
                 .height(iced::Shrink.max(150)),
-                button("Open").on_press(Message::Open(item.clone())),
+                button("Open")
+                    .style(theme::primary)
+                    .on_press(Message::Open(item.clone())),
             ]
             .spacing(10)
         });
@@ -527,21 +541,25 @@ impl Opener {
             })
             .map(|item| {
                 button("Export as saved")
-                    .style(button::secondary)
+                    .style(theme::secondary)
                     .on_press_maybe(idle.then(|| Message::Export(item.clone())))
             });
         let transfer = match kind {
             Kind::Folder => row![
-                button("Import a zip").on_press_maybe(idle.then_some(Message::ImportZip)),
+                button("Import a zip")
+                    .style(theme::primary)
+                    .on_press_maybe(idle.then_some(Message::ImportZip)),
                 button("Import a directory")
+                    .style(theme::primary)
                     .on_press_maybe(idle.then_some(Message::ImportDirectory)),
                 export,
             ],
             Kind::Project => row![
                 button("Import a .bulin file")
+                    .style(theme::primary)
                     .on_press_maybe(idle.then_some(Message::ImportProject)),
                 button("Upload a .bulin file")
-                    .style(button::secondary)
+                    .style(theme::secondary)
                     .on_press(Message::Upload),
                 export,
             ],
@@ -554,7 +572,7 @@ impl Opener {
                  Export them to keep a copy."
             )),
             imported,
-            text(title).size(20),
+            text(title).size(theme::TITLE),
             entries,
             create,
             transfer,
@@ -566,7 +584,7 @@ impl Opener {
                 .width(560)
                 .height(iced::Shrink.max(500))
                 .padding(20)
-                .style(container::rounded_box)
+                .style(theme::dialog)
                 .into(),
         )
     }

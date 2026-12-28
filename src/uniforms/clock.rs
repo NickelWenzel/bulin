@@ -5,6 +5,7 @@ use iced::widget::{button, row, text};
 use iced::{Element, Length, Subscription, window};
 
 use crate::core::Clock;
+use crate::theme;
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -57,8 +58,10 @@ impl State {
         row![
             text("time").width(Length::Fill),
             text!("{:.2} s", self.clock.seconds()),
-            button("R").on_press(Message::Reset),
-            button(if self.clock.is_running() { "P" } else { "S" }).on_press(Message::Toggle)
+            button("R").style(theme::primary).on_press(Message::Reset),
+            button(if self.clock.is_running() { "P" } else { "S" })
+                .style(theme::primary)
+                .on_press(Message::Toggle)
         ]
         .into()
     }

@@ -20,6 +20,7 @@ use crate::control::context::context;
 use crate::control::outside::outside;
 use crate::control::reveal::reveal;
 use crate::core::folder::{Change, Entry, Kind, Path};
+use crate::theme;
 
 /// How wide the sidebar is.
 const WIDTH: f32 = 260.0;
@@ -325,7 +326,7 @@ impl State {
     ) -> Element<'a, Message> {
         let header = container(
             text(name)
-                .size(12)
+                .size(theme::SMALL)
                 .font(Font {
                     weight: font::Weight::Bold,
                     ..Font::DEFAULT
@@ -351,10 +352,7 @@ impl State {
         ])
         .width(WIDTH)
         .height(Fill)
-        .style(|theme: &Theme| container::Style {
-            background: Some(theme.palette().background.weakest.color.into()),
-            ..container::Style::default()
-        });
+        .style(theme::panel);
         // A row takes the presses on itself, so what arrives here is on none.
         let sidebar = mouse_area(sidebar).on_right_press(Message::OpenMenu(Target::Folder));
         let sidebar = context(
@@ -632,11 +630,11 @@ impl State {
             ),
         };
         let name = text(path.name())
-            .size(13)
+            .size(theme::BODY)
             .width(Fill)
             .wrapping(text::Wrapping::None)
             .ellipsis(text::Ellipsis::End);
-        let role = (main == Some(path)).then(|| text("main").size(11));
+        let role = (main == Some(path)).then(|| text("main").size(theme::SMALL));
 
         let selected = self.focused && self.selected.as_ref() == Some(path);
         let open = document == Some(path);
@@ -689,30 +687,17 @@ impl State {
             Some(Edit::New { name, .. } | Edit::Rename { name, .. }) => name.as_str(),
             None => "",
         };
-        let invalid = self.problem.is_some();
+        let valid = self.problem.is_none();
         let field = text_input("Name", name)
             .id(widget::Id::new(INPUT))
             .on_input(Message::Edited)
             .on_submit(Message::Submit)
-            .size(13)
+            .size(theme::BODY)
             .padding([1, 3])
-            .style(move |theme: &Theme, status| {
-                let style = text_input::default(theme, status);
-                let palette = theme.palette();
-                let color = if invalid {
-                    palette.danger.base.color
-                } else {
-                    palette.primary.base.color
-                };
-                text_input::Style {
-                    border: border::color(color).width(1),
-                    ..style
-                }
-            });
-        let problem = self
-            .problem
-            .as_deref()
-            .map(|problem| container(text(problem).size(12).style(text::danger)).padding([2, 4]));
+            .style(theme::input(valid));
+        let problem = self.problem.as_deref().map(|problem| {
+            container(text(problem).size(theme::SMALL).style(text::danger)).padding([2, 4])
+        });
 
         row![
             guides(depth),
@@ -815,9 +800,9 @@ fn item<'a>(label: &'a str, shortcut: &'a str, message: Option<Message>) -> Elem
     let alpha = if message.is_some() { 0.6 } else { 0.4 };
     button(
         row![
-            text(label).size(13).width(Fill),
+            text(label).size(theme::BODY).width(Fill),
             text(shortcut)
-                .size(12)
+                .size(theme::SMALL)
                 .style(move |theme: &Theme| text::Style {
                     color: Some(theme.palette().background.base.text.scale_alpha(alpha)),
                 }),

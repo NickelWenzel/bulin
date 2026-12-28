@@ -13,6 +13,7 @@ use iced::{Center, Element, Event, Fill, Subscription, event};
 
 use crate::action::Action;
 use crate::core;
+use crate::theme;
 
 /// The settings modal. The settings themselves belong to its parent.
 pub struct State {
@@ -174,13 +175,18 @@ impl State {
                 self.refusal
                     .as_ref()
                     .map(|refusal| text(refusal.to_string()).style(text::danger)),
-                container(button(text("Close")).on_press(Message::Close)).align_right(Fill),
+                container(
+                    button(text("Close"))
+                        .style(theme::primary)
+                        .on_press(Message::Close)
+                )
+                .align_right(Fill),
             ]
             .spacing(10),
         )
         .width(520.0)
         .padding(10)
-        .style(container::rounded_box)
+        .style(theme::dialog)
         .into()
     }
 
@@ -239,7 +245,7 @@ fn shortcut<'a>(
                 .join(", ");
             Some(
                 text!("conflicts with {others}")
-                    .size(12)
+                    .size(theme::SMALL)
                     .style(text::danger)
                     .into(),
             )
@@ -248,7 +254,7 @@ fn shortcut<'a>(
             command: shadowing, ..
         } if *shadowing == command => Some(
             text("hides a built-in shortcut")
-                .size(12)
+                .size(theme::SMALL)
                 .style(text::danger)
                 .into(),
         ),
@@ -258,14 +264,15 @@ fn shortcut<'a>(
     row![
         column![text(command.label())].extend(markers).width(Fill),
         button(text(shown))
-            .style(button::secondary)
+            .style(theme::secondary)
             .on_press(Message::Record(command)),
-        button(text("Reset")).on_press_maybe(
+        button(text("Reset")).style(theme::primary).on_press_maybe(
             keybindings
                 .is_overridden(command)
                 .then_some(Message::Reset(command))
         ),
         button(text("Unbind"))
+            .style(theme::primary)
             .on_press_maybe((!chords.is_empty()).then_some(Message::Unbind(command))),
     ]
     .spacing(5)
