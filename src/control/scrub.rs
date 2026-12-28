@@ -270,9 +270,13 @@ where
         _style: &renderer::Style,
         layout: Layout,
         _cursor: mouse::Cursor,
-        _viewport: &Rectangle,
+        viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
+        // A layer isn't cut to the one around it, such as a scrolled panel's.
+        let Some(visible) = bounds.intersection(viewport) else {
+            return;
+        };
         let palette = theme.palette();
         let background = match self.status.unwrap_or(Status::Idle) {
             Status::Idle => palette.background.weak.color,
@@ -315,7 +319,7 @@ where
             value_bounds.x += start;
             value_bounds.width -= start;
 
-            renderer.with_layer(bounds, |renderer| {
+            renderer.with_layer(visible, |renderer| {
                 renderer.fill_text(
                     label,
                     Point::new(bounds.x + PADDING, bounds.center_y()),
@@ -327,7 +331,10 @@ where
                 );
             });
         }
-        renderer.with_layer(value_bounds, |renderer| {
+        let Some(visible) = value_bounds.intersection(viewport) else {
+            return;
+        };
+        renderer.with_layer(visible, |renderer| {
             renderer.fill_text(
                 value,
                 Point::new(bounds.x + bounds.width - PADDING, bounds.center_y()),
