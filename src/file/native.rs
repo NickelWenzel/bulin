@@ -18,6 +18,11 @@ impl Name {
         self.0.file_name()?.to_str()
     }
 
+    /// Whether `other` names the same file.
+    pub fn is_same_file(&self, other: &Name) -> bool {
+        self.0 == other.0
+    }
+
     /// Nothing: a file on disk isn't in the browser's library.
     pub fn library_id(&self) -> Option<library::Id> {
         None

@@ -21,7 +21,7 @@ use native::stream;
 pub use native::{Handle, create_dir, read, remove, rename, scan_dir, write};
 #[cfg(test)]
 pub use queue::{Op, Write};
-pub use state::{Instruction, Message, State, unsaved};
+pub use state::{Instruction, Message, State};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use web::store_project;
 #[cfg(target_arch = "wasm32")]

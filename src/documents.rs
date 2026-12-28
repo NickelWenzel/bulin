@@ -1,4 +1,5 @@
-//! The open documents: which there are and which one the user works on.
+//! The open documents: which there are, which one the user works on and which one is the project's
+//! shader.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -27,8 +28,12 @@ impl Id {
 #[derive(Default)]
 pub struct State {
     open: BTreeMap<Id, document::State>,
-    /// The document the user works on, `None` when none is open.
-    active: Option<Id>,
+    /// The documents that have a tab, the one the user works on last and the others in the order
+    /// they were last used.
+    recent: Vec<Id>,
+    /// The document that is the project's shader, `None` in a folder. It stays open when its tab is
+    /// closed, since the project needs it.
+    main: Option<Id>,
     /// The document that wants its tab in front, since it was opened or asked for.
     revealed: Option<Id>,
     /// How many documents were ever opened, which numbers the next one.
@@ -47,38 +52,131 @@ pub enum Message {
 }
 
 impl State {
-    /// Opens the document at `location`, holding `text` as storage does, in place of the open ones.
+    /// Opens the document at `location`, holding `text` as storage does, and has its tab come to the
+    /// front. A file that is open already keeps its document, which takes `text` in unless it has
+    /// unsaved changes.
     pub fn open(
         &mut self,
         location: Location,
         text: &str,
         analyzer: &mut Analyzer,
         settings: &core::Settings,
-    ) {
-        self.clear(analyzer);
+    ) -> Id {
+        let open =
+            self.open
+                .iter_mut()
+                .find(|(_, document)| match (document.location(), &location) {
+                    (Location::File(open), Location::File(file)) => open.is_same_file(file),
+                    (Location::Folder(open), Location::Folder(path)) => open == path,
+                    (Location::Untitled | Location::File(_) | Location::Folder(_), _) => false,
+                });
+        if let Some((id, document)) = open {
+            if !document.is_dirty() && document.content() != text {
+                document.reported(Some(text));
+                document.reload(analyzer);
+            }
+            let id = *id;
+            self.reveal(id);
+            return id;
+        }
+
+        let mut document = document::State::open(location, text, analyzer, settings);
+        if matches!(document.location(), Location::Untitled) {
+            let names: Vec<_> = self.iter().map(document::State::label).collect();
+            let number = (1..)
+                .find(|number| {
+                    document.set_number(*number);
+                    !names.contains(&document.label())
+                })
+                .unwrap_or_default();
+            document.set_number(number);
+        }
         self.opened += 1;
         let id = Id(self.opened);
-        let document = document::State::open(location, text, analyzer, settings);
         self.open.insert(id, document);
         self.reveal(id);
+        id
+    }
+
+    /// Opens `shader` as the project's, in place of every open document.
+    pub fn open_project(
+        &mut self,
+        shader: &str,
+        analyzer: &mut Analyzer,
+        settings: &core::Settings,
+    ) {
+        self.clear(analyzer);
+        self.main = Some(self.open(Location::Untitled, shader, analyzer, settings));
+    }
+
+    /// Makes `id` the project's shader. The former one is no longer part of the project, so what
+    /// only the project held is unsaved now.
+    pub fn set_main(&mut self, id: Id, analyzer: &mut Analyzer) {
+        if !self.open.contains_key(&id) || self.main == Some(id) {
+            return;
+        }
+        let Some(former) = self.main.replace(id) else {
+            return;
+        };
+        let Some(document) = self.open.get_mut(&former) else {
+            return;
+        };
+        if matches!(document.location(), Location::Untitled)
+            && document.content() != core::program::DEFAULT_SOURCE
+        {
+            document.forgotten();
+        }
+        if !self.recent.contains(&former) {
+            if document.is_dirty() {
+                self.recent.insert(0, former);
+            } else {
+                self.close(former, analyzer);
+            }
+        }
     }
 
     /// Makes `id` the document the user works on and has its tab come to the front.
     pub fn reveal(&mut self, id: Id) {
-        self.active = Some(id);
+        self.used(id);
         self.revealed = Some(id);
+    }
+
+    /// Shows the project's shader, whose tab may be closed.
+    pub fn reveal_main(&mut self) {
+        if let Some(main) = self.main {
+            self.reveal(main);
+        }
     }
 
     /// Makes `id` the document the user works on, whose tab they turned to.
     pub fn used(&mut self, id: Id) {
-        if self.open.contains_key(&id) {
-            self.active = Some(id);
+        if !self.open.contains_key(&id) {
+            return;
         }
+        let before = self.recent.last().copied();
+        if before == Some(id) {
+            return;
+        }
+        if let Some(document) = before.and_then(|before| self.open.get_mut(&before)) {
+            document.close_find(Instant::now());
+        }
+        self.recent.retain(|open| *open != id);
+        self.recent.push(id);
     }
 
     /// The document whose tab has to come to the front, if there is one since the last call.
     pub fn take_revealed(&mut self) -> Option<Id> {
         self.revealed.take()
+    }
+
+    /// Closes the document `id`, whatever is unsaved. The project's shader only loses its tab.
+    pub fn close(&mut self, id: Id, analyzer: &mut Analyzer) {
+        self.recent.retain(|open| *open != id);
+        if self.main != Some(id)
+            && let Some(mut document) = self.open.remove(&id)
+        {
+            document.detach(analyzer);
+        }
     }
 
     /// Closes every document, whatever is unsaved.
@@ -87,26 +185,30 @@ impl State {
             document.detach(analyzer);
         }
         self.open.clear();
-        self.active = None;
+        self.recent.clear();
+        self.main = None;
     }
 
     /// Closes the folder files `path` or inside it, whatever is unsaved.
     pub fn close_within(&mut self, path: &Path, analyzer: &mut Analyzer) {
-        self.open.retain(|_, document| {
-            let is_within = matches!(document.location(), Location::Folder(open)
-                if open == path || open.strip_prefix(path).is_some());
-            if is_within {
-                document.detach(analyzer);
-            }
-            !is_within
-        });
-        self.active = self.active.filter(|id| self.open.contains_key(id));
+        let within: Vec<_> = self
+            .open
+            .iter()
+            .filter(|(_, document)| {
+                matches!(document.location(), Location::Folder(open)
+                    if open == path || open.strip_prefix(path).is_some())
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in within {
+            self.close(id, analyzer);
+        }
     }
 
     /// Opens an untitled document holding the default shader.
     pub fn new_file(&mut self, analyzer: &mut Analyzer, settings: &core::Settings) {
         self.failure = None;
-        self.open(
+        let _ = self.open(
             Location::Untitled,
             core::program::DEFAULT_SOURCE,
             analyzer,
@@ -134,19 +236,26 @@ impl State {
     ) -> Action<document::Instruction, Message> {
         match message {
             // The document may have closed while the message was on its way.
-            Message::Document(id, message) => match self.open.get_mut(&id) {
-                Some(document) => document
-                    .update(message, now, analyzer)
-                    .map(Message::Document.with(id)),
-                None => Action::none(),
-            },
+            Message::Document(id, message) => {
+                self.with(id, |document| document.update(message, now, analyzer))
+            }
             Message::FileOpened(result) => {
                 self.is_picking = false;
 
                 match result {
                     Ok((path, contents)) => {
-                        self.open(Location::File(path), &contents, analyzer, settings);
-                        Action::instruction(document::Instruction::Changed)
+                        let untouched = self.untouched();
+                        let id = self.open(Location::File(path), &contents, analyzer, settings);
+                        // The file is what the user wants to start with.
+                        if let Some(untouched) = untouched {
+                            self.set_main(id, analyzer);
+                            self.close(untouched, analyzer);
+                        }
+                        Action {
+                            instruction: (self.main == Some(id))
+                                .then_some(document::Instruction::Changed),
+                            task: Task::none(),
+                        }
                     }
                     Err(file::Error::DialogClosed) => Action::none(),
                     Err(error) => {
@@ -158,30 +267,58 @@ impl State {
         }
     }
 
-    /// Does `run` to the document the user works on, if there is one.
-    pub fn with_active<I>(
+    /// The project's shader while it is the only document and nobody wrote it yet.
+    fn untouched(&self) -> Option<Id> {
+        let main = self.main?;
+        let document = self.open.get(&main)?;
+        (self.open.len() == 1
+            && matches!(document.location(), Location::Untitled)
+            && document.content() == core::program::DEFAULT_SOURCE)
+            .then_some(main)
+    }
+
+    /// Does `run` to the document `id`, if it is open. Only the project's shader says that it
+    /// changed.
+    fn with(
         &mut self,
-        run: impl FnOnce(&mut document::State) -> Action<I, document::Message>,
-    ) -> Action<I, Message> {
-        match self
-            .active
-            .and_then(|id| Some((id, self.open.get_mut(&id)?)))
-        {
-            Some((id, document)) => run(document).map(Message::Document.with(id)),
+        id: Id,
+        run: impl FnOnce(&mut document::State) -> Action<document::Instruction, document::Message>,
+    ) -> Action<document::Instruction, Message> {
+        let Some(document) = self.open.get_mut(&id) else {
+            return Action::none();
+        };
+        let mut action = run(document).map(Message::Document.with(id));
+        action.instruction = action.instruction.filter(|instruction| match instruction {
+            document::Instruction::Changed => self.main == Some(id),
+            document::Instruction::FileSaved(_) => true,
+        });
+        action
+    }
+
+    /// Does `run` to the document the user works on, if there is one.
+    pub fn with_active(
+        &mut self,
+        run: impl FnOnce(&mut document::State) -> Action<document::Instruction, document::Message>,
+    ) -> Action<document::Instruction, Message> {
+        match self.recent.last() {
+            Some(id) => self.with(*id, run),
             None => Action::none(),
         }
     }
 
-    /// Saves the active document, as [`document::State::save`] does.
-    pub fn save(&mut self) -> Action<document::Save, Message> {
+    /// Saves the document `id`, as [`document::State::save`] does.
+    pub fn save(&mut self, id: Id) -> Action<document::Save, Message> {
         self.failure = None;
-        self.with_active(document::State::save)
+        match self.open.get_mut(&id) {
+            Some(document) => document.save().map(Message::Document.with(id)),
+            None => Action::none(),
+        }
     }
 
     /// Saves the active document where the user says.
     pub fn save_as(&mut self) -> Task<Message> {
         self.failure = None;
-        self.with_active(|document| Action::<(), _>::task(document.save_as()))
+        self.with_active(|document| Action::task(document.save_as()))
             .task
     }
 
@@ -207,13 +344,14 @@ impl State {
             .collect();
         analyzer.receive(event, &mut editors);
 
-        // Every document takes in what the event did to it, whatever the others say.
-        let instructions: Vec<_> = self
-            .open
-            .values_mut()
-            .filter_map(document::State::analyzed)
-            .collect();
-        instructions.into_iter().next()
+        let mut changed = None;
+        for (id, document) in &mut self.open {
+            let instruction = document.analyzed();
+            if self.main == Some(*id) {
+                changed = instruction;
+            }
+        }
+        changed
     }
 
     /// What the editors listen to, for the documents `is_shown` says are on screen.
@@ -221,7 +359,7 @@ impl State {
         let shown = self.open.iter().filter(|(id, _)| is_shown(**id));
         Subscription::batch(shown.map(|(id, document)| {
             document
-                .subscription(self.active == Some(*id))
+                .subscription(self.recent.last() == Some(id))
                 .with(*id)
                 .map(|(id, message)| Message::Document(id, message))
         }))
@@ -229,7 +367,7 @@ impl State {
 
     /// The document the user works on.
     pub fn active(&self) -> Option<(Id, &document::State)> {
-        let id = self.active?;
+        let id = *self.recent.last()?;
         Some((id, self.open.get(&id)?))
     }
 
@@ -239,8 +377,31 @@ impl State {
     }
 
     /// The documents that have a tab.
-    pub fn tabs(&self) -> Vec<Id> {
-        self.open.keys().copied().collect()
+    pub fn tabs(&self) -> &[Id] {
+        &self.recent
+    }
+
+    /// Whether `id` is the project's shader.
+    pub fn is_main(&self, id: Id) -> bool {
+        self.main == Some(id)
+    }
+
+    /// Whether `id` has changes that only it holds. The project's shader has them in the project,
+    /// unless it has a file as well.
+    pub fn is_unsaved(&self, id: Id) -> bool {
+        self.open.get(&id).is_some_and(|document| {
+            document.is_dirty()
+                && !(self.main == Some(id) && matches!(document.location(), Location::Untitled))
+        })
+    }
+
+    /// The documents that would lose changes if they closed.
+    pub fn unsaved(&self) -> Vec<Id> {
+        self.open
+            .keys()
+            .copied()
+            .filter(|id| self.is_unsaved(*id))
+            .collect()
     }
 
     /// Every open document.
@@ -254,8 +415,12 @@ impl State {
     }
 
     /// The open document of the folder file `path`.
-    pub fn at(&self, path: &Path) -> Option<&document::State> {
-        self.open.values().find(|document| document.is_at(path))
+    pub fn at(&self, path: &Path) -> Option<(Id, &document::State)> {
+        let (id, document) = self
+            .open
+            .iter()
+            .find(|(_, document)| document.is_at(path))?;
+        Some((*id, document))
     }
 
     /// The open document of the folder file `path`, to change.
@@ -265,8 +430,9 @@ impl State {
 
     /// The text of the project's shader. Empty in a folder, whose files say what the preview runs.
     pub fn shader(&self) -> String {
-        self.active()
-            .map(|(_, document)| document.content())
+        self.main
+            .and_then(|main| self.open.get(&main))
+            .map(document::State::content)
             .unwrap_or_default()
     }
 
@@ -375,10 +541,8 @@ mod tests {
     fn an_opened_file_is_analyzed_in_place_of_the_previous_shader() {
         let (mut analyzer, mut events) = Analyzer::start(Workspace::Scratch);
         let mut documents = State::default();
-        let sound = "fn f() -> i32 { return 1; }";
-        documents.open(
-            Location::Untitled,
-            sound,
+        documents.open_project(
+            core::program::DEFAULT_SOURCE,
             &mut analyzer,
             &Settings::default(),
         );
@@ -432,12 +596,8 @@ mod tests {
 
         let file = file::Name::from("/shaders/b.wesl");
         documents.open(Location::File(file), "b", &mut analyzer, &settings);
-        let action = documents
+        let _ = documents
             .with_active(|document| document.update(typed('x'), Instant::now(), &mut analyzer));
-        assert!(matches!(
-            action.instruction,
-            Some(document::Instruction::Changed)
-        ));
         assert_eq!(active(&documents).content(), "xb");
         assert!(active(&documents).is_dirty());
         assert_eq!(active(&documents).label(), "/shaders/b.wesl");

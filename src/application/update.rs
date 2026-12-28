@@ -11,7 +11,7 @@ impl Application {
         let task = self.handle(message, now);
 
         // Documents open and close in many places, so their tabs follow in one.
-        self.layout.follow(&self.documents.tabs());
+        self.layout.follow(self.documents.tabs());
         match self.documents.take_revealed() {
             Some(id) => {
                 let reveal = self.layout.show(layout::Tab::Document(id));
@@ -79,6 +79,20 @@ impl Application {
                 let action = self.layout.update(message);
                 match action.instruction {
                     Some(layout::Instruction::Used(id)) => self.documents.used(id),
+                    Some(layout::Instruction::Selected(id)) => {
+                        self.documents.used(id);
+                        return Task::batch([
+                            action.task.map(Message::Layout),
+                            self.documents.focus(),
+                        ]);
+                    }
+                    Some(layout::Instruction::Close(id)) => {
+                        return self.ask(Pending::CloseTab(id));
+                    }
+                    Some(layout::Instruction::SetMain(id)) => {
+                        self.documents.set_main(id, &mut self.analyzer);
+                        self.program_changed();
+                    }
                     None => {}
                 }
                 action.task.map(Message::Layout)
@@ -233,6 +247,10 @@ impl Application {
                     menu::Message::ShowUniforms => {
                         self.layout.show(layout::Tab::Uniforms).map(Message::Layout)
                     }
+                    menu::Message::ShowMain => {
+                        self.documents.reveal_main();
+                        Task::none()
+                    }
                     menu::Message::Settings => {
                         self.modal = Some(Modal::Settings(settings::State::new()));
                         return Task::none();
@@ -262,8 +280,17 @@ impl Application {
                             .with_active(|document| document.redo(now, &mut self.analyzer));
                         self.document_updated(action)
                     }
-                    menu::Message::OpenFile => self.ask(Pending::OpenFile),
-                    menu::Message::NewFile => self.ask(Pending::NewFile),
+                    // A folder opens its files from the explorer.
+                    menu::Message::OpenFile | menu::Message::NewFile
+                        if self.refuse() || matches!(self.mode, Mode::Folder(_)) =>
+                    {
+                        Task::none()
+                    }
+                    menu::Message::OpenFile => self.documents.open_file().map(Message::Documents),
+                    menu::Message::NewFile => {
+                        self.documents.new_file(&mut self.analyzer, &self.settings);
+                        Task::none()
+                    }
                     menu::Message::SaveFile => self.save(),
                     menu::Message::SaveFileAs => {
                         // Its dialog answering after a project switch would land in the new
@@ -459,7 +486,7 @@ impl Application {
                     .take_if(|drain| matches!(drain.step, Step::File))
                     && result.is_ok()
                 {
-                    let next = self.save_from(drain.then, Step::Project);
+                    let next = self.save_before(drain.then);
                     return Task::batch([task, next]);
                 }
             }
@@ -468,22 +495,16 @@ impl Application {
         task
     }
 
-    /// Saves the document, unless the app is busy or a folder has no file open.
+    /// Saves the document the user works on, unless the app is busy or none is open.
     fn save(&mut self) -> Task<Message> {
         // A document dialog answering after a project switch would land in the new project.
         if self.refuse() {
             return Task::none();
         }
-        // Only folder files save in a folder: the placeholder before the main file opens
-        // has nowhere to go.
-        if matches!(self.mode, Mode::Folder(_))
-            && !self.documents.active().is_some_and(|(_, document)| {
-                matches!(document.location(), document::Location::Folder(_))
-            })
-        {
+        let Some((id, _)) = self.documents.active() else {
             return Task::none();
-        }
-        let action = self.documents.save();
+        };
+        let action = self.documents.save(id);
         let task = action.task.map(Message::Documents);
         if let Some(document::Save { path, text, base }) = action.instruction
             && let Mode::Folder(state) = &mut self.mode
@@ -502,17 +523,25 @@ impl Application {
             return Task::none();
         };
         let task = match (prompt, answer) {
-            (Prompt::Unsaved { then }, Answer::Save) => match &mut self.mode {
-                Mode::Folder(state) => {
-                    let action = self.documents.save();
-                    let mut tasks = vec![action.task.map(Message::Documents)];
-                    let saved = match action.instruction {
-                        Some(document::Save { path, text, base }) => state.save(path, text, base),
-                        None => Ok(Task::none()),
-                    };
-                    match saved {
-                        Ok(save) => {
-                            tasks.push(save.map(Message::Folder));
+            (Prompt::Unsaved { then, .. }, Answer::Save) => {
+                let lost = self.lost(&then);
+                match &mut self.mode {
+                    Mode::Folder(state) => {
+                        let mut tasks = Vec::new();
+                        let mut refused = None;
+                        for id in lost {
+                            let action = self.documents.save(id);
+                            tasks.push(action.task.map(Message::Documents));
+                            if let Some(document::Save { path, text, base }) = action.instruction {
+                                match state.save(path, text, base) {
+                                    Ok(save) => tasks.push(save.map(Message::Folder)),
+                                    Err(reason) => refused = Some(reason),
+                                }
+                            }
+                        }
+                        if refused.is_some() {
+                            self.notice = refused;
+                        } else {
                             if then.leaves() {
                                 tasks.push(
                                     state
@@ -526,13 +555,12 @@ impl Application {
                             });
                             tasks.push(self.drain());
                         }
-                        Err(reason) => self.notice = Some(reason),
+                        Task::batch(tasks)
                     }
-                    Task::batch(tasks)
+                    Mode::Project(_) => self.save_before(then),
                 }
-                Mode::Project(_) => self.save_from(then, Step::File),
-            },
-            (Prompt::Unsaved { then }, Answer::Discard) => self.start(then),
+            }
+            (Prompt::Unsaved { then, .. }, Answer::Discard) => self.start(then),
             (
                 Prompt::Unsaved { .. },
                 Answer::Cancel
@@ -674,12 +702,8 @@ impl Application {
 
     /// Makes `project`, saved in `file` when it is, what the editor works on.
     pub(super) fn load(&mut self, file: Option<file::Name>, project: core::Project) {
-        self.documents.open(
-            document::Location::Untitled,
-            &project.shader,
-            &mut self.analyzer,
-            &self.settings,
-        );
+        self.documents
+            .open_project(&project.shader, &mut self.analyzer, &self.settings);
         self.uniforms = uniforms::State::new(project.uniforms, project.clock);
         self.mode = Mode::Project(project::State::new(file, project.shader));
         self.program_changed();

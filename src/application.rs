@@ -116,12 +116,7 @@ impl Application {
             Task::run(events, Message::Analyzer.with(analyzer.generation())).abortable();
         let project = core::Project::untitled();
         let mut documents = documents::State::default();
-        documents.open(
-            document::Location::Untitled,
-            &project.shader,
-            &mut analyzer,
-            &settings,
-        );
+        documents.open_project(&project.shader, &mut analyzer, &settings);
         let uniforms = uniforms::State::new(project.uniforms, project.clock);
         let program = core::Program::project(
             documents.shader(),
@@ -132,7 +127,7 @@ impl Application {
         let viewer = viewer::State::new(&program);
 
         let mut layout = layout::State::new();
-        layout.follow(&documents.tabs());
+        layout.follow(documents.tabs());
         documents.take_revealed();
 
         let application = Self {
