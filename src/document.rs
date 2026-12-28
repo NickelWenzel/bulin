@@ -1,5 +1,5 @@
+use iced::Subscription;
 use iced::time::Instant;
-use iced::{Subscription, Theme};
 use matcha_core::{Severity, TreeSitterDef};
 use matcha_iced::keymap::Keymap;
 use matcha_iced::lsp::client;
@@ -430,11 +430,6 @@ impl State {
 
     pub fn subscription(&self) -> Subscription<Message> {
         self.editor.subscription().map(Message::Editor)
-    }
-
-    // matches the bundled Matcha Dark syntax theme
-    pub fn theme(&self) -> Theme {
-        Theme::Dark
     }
 
     /// The shader's file for a title.

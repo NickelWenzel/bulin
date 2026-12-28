@@ -13,7 +13,7 @@ use iced::{
 /// How far the cursor moves before a press becomes a drag, in logical pixels.
 const THRESHOLD: f32 = 3.0;
 
-const TEXT_SIZE: f32 = 14.0;
+const TEXT_SIZE: f32 = crate::theme::BODY;
 
 const PADDING: f32 = 6.0;
 

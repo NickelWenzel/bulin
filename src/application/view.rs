@@ -44,7 +44,7 @@ impl Application {
         let header = row![
             container(menu_icon()).width(Fill),
             text(title),
-            container(text(self.document.status(&self.analyzer)).size(14))
+            container(text(self.document.status(&self.analyzer)).size(theme::SMALL))
                 .width(Fill)
                 .align_right(Fill),
         ]
@@ -88,8 +88,16 @@ impl Application {
             .into()
     }
 
+    /// How iced runs the app.
+    pub fn settings() -> iced::Settings {
+        iced::Settings {
+            text_size: theme::BODY.into(),
+            ..iced::Settings::default()
+        }
+    }
+
     pub fn theme(&self) -> Theme {
-        self.document.theme()
+        theme::theme()
     }
 }
 

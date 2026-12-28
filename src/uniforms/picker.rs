@@ -11,6 +11,7 @@ use super::uniform::{PAD_SIZE, backdrop, content_width};
 use crate::control::{pad, scrub};
 use crate::core::color;
 use crate::core::uniform::Type;
+use crate::theme;
 
 const CHANNELS: [&str; 4] = ["r", "g", "b", "a"];
 
@@ -199,20 +200,10 @@ impl State {
         )
         .on_input(Message::HexChanged)
         .on_submit(Message::HexSubmitted)
-        .size(14)
+        .size(theme::BODY)
         .line_height(text::LineHeight::Absolute(ROW_HEIGHT.into()))
         .padding([0, 6])
-        .style(move |theme: &Theme, status| {
-            let style = text_input::default(theme, status);
-            if valid {
-                style
-            } else {
-                text_input::Style {
-                    border: style.border.color(theme.palette().danger.base.color),
-                    ..style
-                }
-            }
-        });
+        .style(theme::input(valid));
 
         let fields = row((0..count).map(|index| {
             scrub::scrub(components[index] as f32, move |component: f32| {

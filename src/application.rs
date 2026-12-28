@@ -13,7 +13,8 @@ use matcha_iced::lsp;
 
 use crate::prompt::{Answer, Prompt};
 use crate::{
-    analyzer, core, document, file, folder, layout, menu, project, settings, uniforms, viewer,
+    analyzer, core, document, file, folder, layout, menu, project, settings, theme, uniforms,
+    viewer,
 };
 use transition::Drain;
 

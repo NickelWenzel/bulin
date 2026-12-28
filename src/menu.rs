@@ -2,6 +2,7 @@ use iced::widget::{Button, button, column, container, rule, text};
 use iced::{Element, Length};
 
 use crate::application::Mode;
+use crate::theme;
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -59,14 +60,14 @@ pub fn view(mode: &Mode, find: bool) -> Element<'static, Message> {
     container(column![items, rule::horizontal(1), edit])
         .width(180.0)
         .padding(10)
-        .style(container::rounded_box)
+        .style(theme::dialog)
         .into()
 }
 
 /// An entry that sends `message`, or is disabled without one.
 fn menu_item(item_text: &str, message: Option<Message>) -> Button<'_, Message> {
     button(text(item_text))
-        .style(button::text)
+        .style(theme::flat)
         .on_press_maybe(message)
         .width(Length::Fill)
 }
