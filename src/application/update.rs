@@ -12,6 +12,8 @@ impl Application {
 
         // Documents open and close in many places, so their tabs follow in one.
         self.layout.follow(self.documents.tabs());
+        // The cursor moves in many ways too, and jumps show in where it ends up.
+        self.documents.track();
         match self.documents.take_revealed() {
             Some(id) => {
                 let reveal = self.layout.show(layout::Tab::Document(id));
@@ -272,6 +274,8 @@ impl Application {
                         let action = self.layout.send(layout::Side::Left);
                         self.arranged(action)
                     }
+                    menu::Message::GoBack => self.go(-1),
+                    menu::Message::GoForward => self.go(1),
                     menu::Message::ShowPreview => {
                         self.layout.show(layout::Tab::Preview).map(Message::Layout)
                     }
@@ -505,6 +509,8 @@ impl Application {
                         let action = self.layout.send(layout::Side::Left);
                         return self.arranged(action);
                     }
+                    Some(core::settings::Command::GoBack) => return self.go(-1),
+                    Some(core::settings::Command::GoForward) => return self.go(1),
                     Some(core::settings::Command::ShowPreview) => {
                         return self.layout.show(layout::Tab::Preview).map(Message::Layout);
                     }
@@ -604,6 +610,14 @@ impl Application {
                 );
                 self.documents.focus()
             }
+        }
+    }
+
+    /// Goes to where the cursor was `by` jumps on, or back when it is negative.
+    fn go(&mut self, by: isize) -> Task<Message> {
+        match self.documents.go(by, &mut self.analyzer) {
+            Some((path, span)) => self.show(analyzer::Definition::File(path, span)),
+            None => self.documents.focus(),
         }
     }
 

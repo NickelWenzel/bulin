@@ -14,6 +14,7 @@ use crate::analyzer::{Analyzer, Span};
 use crate::core::{self, folder::Path};
 use crate::document::{self, Location};
 use crate::file;
+use crate::history::{self, File};
 
 /// Names an open document for as long as it is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -39,6 +40,10 @@ pub struct State {
     temporary: Option<Id>,
     /// The document that wants its tab in front, since it was opened or asked for.
     revealed: Option<Id>,
+    /// Where the cursor was before it jumped.
+    history: history::State,
+    /// Whether the cursor went to a definition since the history last heard of it.
+    jumped: bool,
     /// How many documents were ever opened, which numbers the next one.
     opened: u64,
     /// Whether the user picks a file to open.
@@ -204,6 +209,49 @@ impl State {
         self.revealed.take()
     }
 
+    /// Has the history of the cursor take in what happened since the last call.
+    pub fn track(&mut self) {
+        let open = &self.open;
+        self.history.follow(|id| {
+            let document = open.get(&id)?;
+            Some((document.path(), document.snapshot()))
+        });
+        let jumped = std::mem::take(&mut self.jumped);
+        if let Some(id) = self.recent.last()
+            && let Some(document) = self.open.get(id)
+        {
+            self.history.observe(
+                *id,
+                document.path(),
+                document.snapshot(),
+                document.cursor(),
+                jumped,
+            );
+        }
+    }
+
+    /// Whether the cursor was at a place `by` jumps on, or back when it is negative.
+    pub fn leads(&self, by: isize) -> bool {
+        self.history.leads(by)
+    }
+
+    /// Goes to the place `by` jumps on, or back when it is negative. Returns where it is when its
+    /// file has to be opened again.
+    pub fn go(&mut self, by: isize, analyzer: &mut Analyzer) -> Option<(Path, Span)> {
+        let place = self.history.go(by)?;
+        let span = Span::Bytes(place.offset..place.offset);
+        match place.file {
+            File::Open(id) => {
+                if let Some(document) = self.open.get_mut(&id) {
+                    document.select(&span, analyzer);
+                }
+                self.reveal(id);
+                None
+            }
+            File::Closed(path) => Some((path, span)),
+        }
+    }
+
     /// Closes the document `id`, whatever is unsaved, and turns to the one used before it. The
     /// project's shader only loses its tab.
     pub fn close(&mut self, id: Id, analyzer: &mut Analyzer) {
@@ -229,6 +277,7 @@ impl State {
         self.recent.clear();
         self.main = None;
         self.temporary = None;
+        self.history = history::State::default();
     }
 
     /// Closes the folder files `path` or inside it, whatever is unsaved.
@@ -423,12 +472,25 @@ impl State {
         analyzer: &mut Analyzer,
         event: client::Event,
     ) -> Option<document::Instruction> {
+        let cursor = |documents: &Self| {
+            let (_, document) = documents.active()?;
+            Some((document.snapshot().revision(), document.cursor()))
+        };
+        let before = cursor(self);
         let mut editors: Vec<_> = self
             .open
             .values_mut()
             .map(document::State::editor)
             .collect();
         let definition = analyzer.receive(event, &mut editors);
+
+        // The server moves the cursor without an edit only to show a definition.
+        if let (Some((revision, from)), Some((after, to))) = (before, cursor(self))
+            && revision == after
+            && from != to
+        {
+            self.jumped = true;
+        }
 
         let mut changed = None;
         for (id, document) in &mut self.open {
@@ -709,6 +771,46 @@ mod tests {
 
     /// Applies the server's events until it reports an error in the active document, for at most
     /// 30 s.
+    #[test]
+    fn a_definition_close_by_is_a_jump() {
+        let text = "fn f() -> f32 { return 1.0; }\nfn g() -> f32 { return f(); }\n";
+        let (mut analyzer, mut events) = Analyzer::start(Workspace::Scratch);
+        let mut documents = State::default();
+        documents.open(
+            Location::Untitled,
+            text,
+            &mut analyzer,
+            &Settings::default(),
+        );
+        let place = Span::Bytes(53..53);
+        let deadline = Instant::now() + Duration::from_secs(30);
+
+        // The server answers once it knows the shader, so the user asks until then.
+        while active(&documents).cursor() != 4 {
+            assert!(Instant::now() < deadline, "no definition within 30 s");
+            let _ = documents.with_active(|document| {
+                document.select(&place, &mut analyzer);
+                let action = matcha_iced::Action::GotoDefinition;
+                let message = document::Message::Editor(matcha_iced::Event::Editor(action));
+                document.update(message, Instant::now(), &mut analyzer)
+            });
+            documents.track();
+            for _ in 0..20 {
+                match events.next().now_or_never() {
+                    Some(Some(event)) => {
+                        let _ = documents.lsp(&mut analyzer, event);
+                        documents.track();
+                    }
+                    Some(None) => panic!("the server stopped"),
+                    None => thread::sleep(Duration::from_millis(10)),
+                }
+            }
+        }
+
+        assert!(documents.go(-1, &mut analyzer).is_none(), "it is open");
+        assert_eq!(active(&documents).cursor(), 53);
+    }
+
     fn wait_for_an_error(documents: &mut State, analyzer: &mut Analyzer, events: &mut Events) {
         let deadline = Instant::now() + Duration::from_secs(30);
         while active(documents)
