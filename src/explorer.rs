@@ -25,14 +25,17 @@ use crate::theme;
 /// How wide the sidebar is.
 const WIDTH: f32 = 260.0;
 
-/// The height of the header and of each entry's row.
+/// The height of each entry's row.
 const ROW_HEIGHT: f32 = 22.0;
 
 /// How far each level of directories is indented.
 const INDENT: f32 = 8.0;
 
-/// The space before an entry's name, which holds a directory's chevron.
+/// The space before an entry's icon, which holds a directory's chevron.
 const CHEVRON: f32 = 18.0;
+
+/// The space an entry's icon takes before its name.
+const ICON: f32 = 20.0;
 
 /// The name a new file starts with: `.wesl`, since the language server flags imports in `.wgsl`
 /// files.
@@ -324,18 +327,44 @@ impl State {
         document: Option<&Path>,
         main: Option<&Path>,
     ) -> Element<'a, Message> {
+        // New entries go next to the selected one, or into the selected directory.
+        let place = match self.current() {
+            Some(Entry {
+                kind: Kind::Dir,
+                path,
+            }) => Some(path),
+            Some(Entry {
+                kind: Kind::File,
+                path,
+            }) => path.parent(),
+            None => None,
+        }
+        .filter(|place| !is_generated(place));
         let header = container(
-            text(name)
-                .size(theme::SMALL)
-                .font(Font {
-                    weight: font::Weight::Bold,
-                    ..Font::DEFAULT
-                })
-                .wrapping(text::Wrapping::None)
-                .ellipsis(text::Ellipsis::End),
+            row![
+                text(name)
+                    .size(theme::SMALL)
+                    .font(Font {
+                        weight: font::Weight::Bold,
+                        ..Font::DEFAULT
+                    })
+                    .width(Fill)
+                    .wrapping(text::Wrapping::None)
+                    .ellipsis(text::Ellipsis::End),
+                icon::button(
+                    icon::NEW_FILE,
+                    "New File",
+                    Some(Message::NewFile(place.clone()))
+                ),
+                icon::button(
+                    icon::NEW_FOLDER,
+                    "New Folder",
+                    Some(Message::NewFolder(place))
+                ),
+            ]
+            .align_y(Center),
         )
-        .padding([0, 8])
-        .center_y(ROW_HEIGHT);
+        .padding([2, 8]);
 
         let mut rows = Vec::new();
         if let Some(Edit::New { parent: None, .. }) = &self.editing {
@@ -629,6 +658,15 @@ impl State {
                 Message::Open(path.clone()),
             ),
         };
+        let glyph = match entry.kind {
+            Kind::Dir if self.listings.contains_key(&Some(path.clone())) => icon::FOLDER_OPENED,
+            Kind::Dir => icon::FOLDER,
+            Kind::File => match path.name().rsplit_once('.') {
+                Some((_, "wesl" | "wgsl")) => icon::CODE,
+                Some((_, "toml" | "json")) => icon::GEAR,
+                Some(_) | None => icon::FILE,
+            },
+        };
         let name = text(path.name())
             .size(theme::BODY)
             .width(Fill)
@@ -641,39 +679,43 @@ impl State {
         let targeted = matches!(&self.menu, Some(Target::Entry(target)) if target == entry);
         // bulin writes these files itself, so they stand back.
         let generated = is_generated(path);
-        let row = button(row![guides(depth), marker, name].push(role).align_y(Center))
-            .padding([0, 8])
-            .width(Fill)
-            .height(ROW_HEIGHT)
-            .style(move |theme: &Theme, status| {
-                let palette = theme.palette();
-                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                let background = if selected {
-                    Some(palette.primary.weak)
-                } else if open {
-                    Some(palette.background.strong)
-                } else if hovered {
-                    Some(palette.background.weak)
+        let row = button(
+            row![guides(depth), marker, icon(glyph).width(ICON), name]
+                .push(role)
+                .align_y(Center),
+        )
+        .padding([0, 8])
+        .width(Fill)
+        .height(ROW_HEIGHT)
+        .style(move |theme: &Theme, status| {
+            let palette = theme.palette();
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            let background = if selected {
+                Some(palette.primary.weak)
+            } else if open {
+                Some(palette.background.strong)
+            } else if hovered {
+                Some(palette.background.weak)
+            } else {
+                None
+            };
+            let text = background.map_or(palette.background.base.text, |pair| pair.text);
+            button::Style {
+                background: background.map(|pair| pair.color.into()),
+                text_color: if generated {
+                    text.scale_alpha(0.6)
                 } else {
-                    None
-                };
-                let text = background.map_or(palette.background.base.text, |pair| pair.text);
-                button::Style {
-                    background: background.map(|pair| pair.color.into()),
-                    text_color: if generated {
-                        text.scale_alpha(0.6)
-                    } else {
-                        text
-                    },
-                    border: if targeted {
-                        border::color(palette.primary.base.color).width(1)
-                    } else {
-                        border::Border::default()
-                    },
-                    ..button::Style::default()
-                }
-            })
-            .on_press(on_press);
+                    text
+                },
+                border: if targeted {
+                    border::color(palette.primary.base.color).width(1)
+                } else {
+                    border::Border::default()
+                },
+                ..button::Style::default()
+            }
+        })
+        .on_press(on_press);
 
         mouse_area(row)
             .on_right_press(Message::OpenMenu(Target::Entry(entry.clone())))
@@ -701,7 +743,7 @@ impl State {
 
         row![
             guides(depth),
-            space::horizontal().width(CHEVRON - 4.0),
+            space::horizontal().width(CHEVRON + ICON - 4.0),
             outside(column![field].push(problem), Message::Left)
         ]
         .padding([0, 8])

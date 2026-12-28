@@ -20,7 +20,7 @@
 
 # Application
 - ❌ Export to shadertoy etc.
-- ❌ Text window for shader error, possibly with correct line number
+- ✅ Text window for shader error, possibly with correct line number
 
 # Performance
 - ❌ Improve framerate
@@ -35,6 +35,6 @@
 - ❌ `time` is an f32 of seconds, which loses sub-millisecond precision after hours of running; wrap it or pass it split
 
 # Layout
-- ❌ Visual separartion of folder and editor widget
-- ❌ icons depending on file types
-- ❌ folder tree with clearer structure
+- ✅ Visual separation of folder and editor widget
+- ✅ icons depending on file types
+- ✅ folder tree with clearer structure
