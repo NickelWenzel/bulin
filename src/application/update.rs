@@ -154,6 +154,10 @@ impl Application {
             }
             Message::Prompt(answer) => self.answer(answer),
 
+            Message::DismissNotice => {
+                self.notice = None;
+                Task::none()
+            }
             Message::CloseModal => match self.modal.take() {
                 Some(_) => operation::focus(EDITOR),
                 None => Task::none(),
@@ -601,7 +605,7 @@ impl Application {
             // Until the first scan the folder's files are unknown, and compiling would report
             // the main file missing.
             Mode::Folder(state) if !state.is_scanned() => {
-                self.viewer.fail("Loading the folder…".to_owned());
+                self.viewer.wait("Loading the folder…".to_owned());
             }
             Mode::Folder(state) => match state.program(uniforms.clone(), time) {
                 Some(Ok(program)) => {
@@ -611,7 +615,7 @@ impl Application {
                 Some(Err(error)) => self.viewer.fail(error.to_string()),
                 None => self
                     .viewer
-                    .fail("This folder has no main file. Set one in the explorer.".to_owned()),
+                    .wait("This folder has no main file. Set one in the explorer.".to_owned()),
             },
         }
         self.analyzer

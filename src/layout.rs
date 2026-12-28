@@ -1,9 +1,19 @@
-use iced::widget::pane_grid;
-use iced::widget::pane_grid::{Configuration, Content, Pane, PaneGrid};
+//! The panes of the window: how they are arranged and what frames them.
+
+use iced::widget::pane_grid::{self, Configuration, Content, PaneGrid, TitleBar};
 use iced::widget::text;
+use iced::{Element, Theme};
+
+use crate::theme;
+
+/// The smallest a pane can be made, in logical pixels.
+const MIN_SIZE: f32 = 120.0;
+
+/// How close to the line between two panes the cursor can grab it.
+const LEEWAY: f32 = 8.0;
 
 pub struct State {
-    panes: pane_grid::State<PaneContent>,
+    panes: pane_grid::State<Pane>,
 }
 
 #[derive(Debug, Clone)]
@@ -12,14 +22,27 @@ pub enum Message {
     Resized(pane_grid::ResizeEvent),
 }
 
+/// What a pane shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pane {
+    Editor,
+    Preview,
+    Uniforms,
+}
+
 impl State {
     pub fn new() -> Self {
         Self {
             panes: pane_grid::State::with_configuration(Configuration::Split {
                 axis: pane_grid::Axis::Vertical,
                 ratio: 0.5,
-                a: Box::new(Configuration::Pane(PaneContent::Editor)),
-                b: Box::new(Configuration::Pane(PaneContent::Viewer)),
+                a: Box::new(Configuration::Pane(Pane::Editor)),
+                b: Box::new(Configuration::Split {
+                    axis: pane_grid::Axis::Horizontal,
+                    ratio: 0.6,
+                    a: Box::new(Configuration::Pane(Pane::Preview)),
+                    b: Box::new(Configuration::Pane(Pane::Uniforms)),
+                }),
             }),
         }
     }
@@ -36,20 +59,40 @@ impl State {
         }
     }
 
-    pub fn view<'a, T>(
+    /// The panes as `view` frames them, sending `on_message` when the user drags one by its title
+    /// or the line between two.
+    pub fn view<'a, T: 'a>(
         &'a self,
-        view: impl Fn(Pane, &PaneContent, bool) -> (Content<'a, T>, Option<String>),
+        view: impl Fn(Pane) -> Content<'a, T>,
+        on_message: fn(Message) -> T,
     ) -> PaneGrid<'a, T> {
-        pane_grid(&self.panes, move |id, pane, maximized| {
-            match view(id, pane, maximized) {
-                (view, Some(title)) => view.title_bar(pane_grid::TitleBar::new(text(title))),
-                (view, _) => view,
-            }
-        })
+        pane_grid::PaneGrid::new(&self.panes, move |_, pane, _| view(*pane))
+            .spacing(1)
+            .min_size(MIN_SIZE)
+            .on_drag(move |event| on_message(Message::Dragged(event)))
+            .on_resize(LEEWAY, move |event| on_message(Message::Resized(event)))
     }
 }
 
-pub enum PaneContent {
-    Editor,
-    Viewer,
+/// A pane showing `body` below a bar with its `title` and `controls`.
+pub fn pane<'a, T: 'a>(
+    title: impl text::IntoFragment<'a>,
+    controls: Option<Element<'a, T>>,
+    body: impl Into<Element<'a, T>>,
+) -> Content<'a, T> {
+    let title = text(title)
+        .size(theme::SMALL)
+        .style(|theme: &Theme| theme::muted(theme))
+        .height(theme::CONTROL)
+        .align_y(iced::Center)
+        .wrapping(text::Wrapping::None)
+        .ellipsis(text::Ellipsis::End);
+    let bar = TitleBar::new(title).padding([2, 8]).style(theme::panel);
+    let bar = match controls {
+        Some(controls) => bar
+            .controls(pane_grid::Controls::new(controls))
+            .always_show_controls(),
+        None => bar,
+    };
+    Content::new(body).title_bar(bar).style(theme::surface)
 }

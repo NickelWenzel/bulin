@@ -4,8 +4,9 @@
 
 use std::sync::LazyLock;
 
+use iced::overlay::menu;
 use iced::theme::palette::{self, Pair};
-use iced::widget::{button, container, text_input};
+use iced::widget::{button, container, text, text_input};
 use iced::{Color, Theme, border, color};
 
 /// The size of text that explains or labels other text.
@@ -23,6 +24,9 @@ pub const RADIUS: f32 = 4.0;
 
 /// The height of a field, an icon button and the row holding them.
 pub const CONTROL: f32 = 24.0;
+
+/// The padding of a button with a label, which makes it as high as a field.
+pub const BUTTON: [f32; 2] = [3.0, 12.0];
 
 static THEME: LazyLock<Theme> = LazyLock::new(|| {
     Theme::custom(
@@ -42,9 +46,36 @@ pub fn theme() -> Theme {
     THEME.clone()
 }
 
+/// Text that stands back behind the text next to it.
+pub fn muted(theme: &Theme) -> text::Style {
+    text::Style {
+        color: Some(theme.palette().background.base.text.scale_alpha(0.7)),
+    }
+}
+
+/// The surface of the editor.
+pub fn surface(theme: &Theme) -> container::Style {
+    container::background(theme.palette().background.base.color)
+}
+
+/// The lines between the parts of the window.
+pub fn line(theme: &Theme) -> container::Style {
+    container::background(theme.palette().background.strong.color)
+}
+
 /// The surface next to the editor.
 pub fn panel(theme: &Theme) -> container::Style {
     container::background(theme.palette().background.weakest.color)
+}
+
+/// The surface of something small that floats next to what it is about.
+pub fn floating(theme: &Theme) -> container::Style {
+    container::Style {
+        border: border::rounded(RADIUS)
+            .color(theme.palette().background.strong.color)
+            .width(1),
+        ..panel(theme)
+    }
 }
 
 /// The surface of a dialog, floating over everything else.
@@ -67,25 +98,35 @@ pub fn dialog(theme: &Theme) -> container::Style {
 /// The button of what a view is for. There is at most one next to others.
 pub fn primary(theme: &Theme, status: button::Status) -> button::Style {
     let primary = theme.palette().primary;
-    filled(primary.base, primary.strong, status)
+    filled(primary.base, theme, status)
 }
 
 pub fn secondary(theme: &Theme, status: button::Status) -> button::Style {
     let background = theme.palette().background;
-    filled(background.strong, background.strongest, status)
+    let surface = match status {
+        button::Status::Hovered => background.strongest,
+        button::Status::Active | button::Status::Pressed | button::Status::Disabled => {
+            background.strong
+        }
+    };
+    solid(surface, status)
 }
 
 /// The button of something that can't be undone.
 pub fn danger(theme: &Theme, status: button::Status) -> button::Style {
-    let danger = theme.palette().danger;
-    filled(danger.base, danger.strong, status)
+    filled(theme.palette().danger.base, theme, status)
 }
 
-fn filled(rest: Pair, hovered: Pair, status: button::Status) -> button::Style {
-    let pair = match status {
-        button::Status::Active | button::Status::Pressed | button::Status::Disabled => rest,
-        button::Status::Hovered => hovered,
+/// A button of the color of `pair`, darker under the cursor.
+fn filled(pair: Pair, theme: &Theme, status: button::Status) -> button::Style {
+    let color = match status {
+        button::Status::Hovered => pair.color.mix(theme.palette().background.base.color, 0.15),
+        button::Status::Active | button::Status::Pressed | button::Status::Disabled => pair.color,
     };
+    solid(Pair { color, ..pair }, status)
+}
+
+fn solid(pair: Pair, status: button::Status) -> button::Style {
     let alpha = match status {
         button::Status::Disabled => 0.4,
         button::Status::Active | button::Status::Hovered | button::Status::Pressed => 1.0,
@@ -112,6 +153,17 @@ pub fn flat(theme: &Theme, status: button::Status) -> button::Style {
         text_color: background.base.text.scale_alpha(alpha),
         border: border::rounded(RADIUS),
         ..button::Style::default()
+    }
+}
+
+/// The options of a field that offers some.
+pub fn options(theme: &Theme) -> menu::Style {
+    let palette = theme.palette();
+    menu::Style {
+        background: palette.background.weakest.color.into(),
+        selected_text_color: palette.primary.base.text,
+        selected_background: palette.primary.base.color.into(),
+        ..menu::default(theme)
     }
 }
 
@@ -150,10 +202,8 @@ mod tests {
             ("strong", palette.background.strong),
             ("strongest", palette.background.strongest),
             ("primary", palette.primary.base),
-            ("primary hovered", palette.primary.strong),
             ("selected", palette.primary.weak),
             ("danger", palette.danger.base),
-            ("danger hovered", palette.danger.strong),
         ];
         for (name, pair) in pairs {
             let contrast = pair.color.relative_contrast(pair.text);

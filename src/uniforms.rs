@@ -9,10 +9,11 @@ mod sphere;
 mod uniform;
 
 use iced::keyboard::{self, key};
-use iced::widget::{self, button, column, operation, row, space, text};
-use iced::{Element, Fill, Subscription, Task};
+use iced::widget::{self, button, column, container, operation, row, scrollable, text};
+use iced::{Center, Element, Fill, Subscription, Task};
 
 use crate::action::Action;
+use crate::control::icon::{self, icon};
 use crate::core::uniform::{Error, Type};
 use crate::core::{Clock, Uniforms};
 use crate::theme;
@@ -39,7 +40,6 @@ pub enum Message {
     /// Closes the open popover.
     Close,
     Candidate(candidate::Message),
-    Add,
     Remove(String),
     AddTime,
     RemoveTime,
@@ -208,12 +208,7 @@ impl State {
                 self.editor = None;
                 Action::none()
             }
-            Message::Candidate(message) => {
-                self.typing = None;
-                self.candidate.update(message);
-                Action::none()
-            }
-            Message::Add => {
+            Message::Candidate(candidate::Message::Submit) => {
                 self.typing = None;
                 match self.candidate.submit(&mut self.uniforms) {
                     Ok(()) => Action::instruction(Instruction::Layout),
@@ -222,6 +217,11 @@ impl State {
                         Action::none()
                     }
                 }
+            }
+            Message::Candidate(message) => {
+                self.typing = None;
+                self.candidate.update(message);
+                Action::none()
             }
             Message::Remove(name) => {
                 self.typing = None;
@@ -251,33 +251,36 @@ impl State {
         action
     }
 
+    /// What the panel's title bar offers: turning time on while it is off.
+    pub fn controls(&self) -> Option<Element<'_, Message>> {
+        self.clock.is_none().then(|| {
+            button(
+                row![icon(icon::ADD), text("Add time")]
+                    .spacing(4)
+                    .align_y(Center),
+            )
+            .padding([3, 8])
+            .style(theme::flat)
+            .on_press(Message::AddTime)
+            .into()
+        })
+    }
+
     pub fn view(&self) -> Element<'_, Message> {
-        let time = if let Some(clock) = &self.clock {
+        let time = self.clock.as_ref().map(|clock| {
             row![
-                clock.view().map(Message::Clock),
-                button("X")
-                    .style(theme::primary)
-                    .on_press(Message::RemoveTime)
+                container(clock.view().map(Message::Clock)).width(Fill),
+                icon::button(icon::CLOSE, "Remove time", Some(Message::RemoveTime)),
             ]
-        } else {
-            row![
-                space::horizontal(),
-                button("Add time")
-                    .style(theme::primary)
-                    .on_press(Message::AddTime)
-            ]
-        };
+            .spacing(4)
+        });
 
-        let candidate = row![
-            self.candidate
-                .view(&self.candidate_check)
-                .map(Message::Candidate),
-            button("+")
-                .style(theme::primary)
-                .on_press_maybe(self.candidate_check.is_ok().then_some(Message::Add)),
-        ];
+        let candidate = self
+            .candidate
+            .view(&self.candidate_check)
+            .map(Message::Candidate);
 
-        let uniforms = column(self.uniforms.iter().map(|value| {
+        let uniforms = self.uniforms.iter().map(|value| {
             let typing = self
                 .typing
                 .as_ref()
@@ -289,17 +292,34 @@ impl State {
                 .map(|(_, editor)| editor);
             row![
                 uniform::view(value, typing, editor),
-                button(text("×").center().width(Fill).height(Fill))
-                    .on_press(Message::Remove(value.name().to_owned()))
-                    .style(button::text)
-                    .padding(0)
-                    .width(ROW_HEIGHT)
-                    .height(ROW_HEIGHT),
+                icon::button(
+                    icon::CLOSE,
+                    "Remove",
+                    Some(Message::Remove(value.name().to_owned()))
+                ),
             ]
+            .spacing(4)
             .into()
-        }));
+        });
+        let hint = (self.clock.is_none() && self.uniforms.iter().next().is_none()).then(|| {
+            text(
+                "Uniforms are values you adjust while the shader runs. Add one called radius, \
+                 and the shader reads it as customs.radius after \
+                 import uniforms::customs;",
+            )
+            .size(theme::SMALL)
+            .style(theme::muted)
+        });
 
-        column![time, candidate, uniforms].into()
+        scrollable(
+            column![candidate, hint, time]
+                .extend(uniforms)
+                .spacing(4)
+                .padding(8),
+        )
+        .spacing(0)
+        .height(Fill)
+        .into()
     }
 
     pub fn uniforms(&self) -> &Uniforms {
@@ -418,7 +438,9 @@ mod tests {
 
         assert!(name(&mut state, "radius").is_none());
         assert!(matches!(
-            state.update(Message::Add).instruction,
+            state
+                .update(Message::Candidate(candidate::Message::Submit))
+                .instruction,
             Some(Instruction::Layout)
         ));
         assert_eq!(state.uniforms().iter().count(), 1);
@@ -428,10 +450,15 @@ mod tests {
     fn a_taken_name_is_not_added() {
         let mut state = State::new(Uniforms::default(), None);
         name(&mut state, "radius");
-        let _ = state.update(Message::Add);
+        let _ = state.update(Message::Candidate(candidate::Message::Submit));
         name(&mut state, "radius");
 
-        assert!(state.update(Message::Add).instruction.is_none());
+        assert!(
+            state
+                .update(Message::Candidate(candidate::Message::Submit))
+                .instruction
+                .is_none()
+        );
         assert_eq!(state.uniforms().iter().count(), 1);
     }
 
@@ -439,7 +466,7 @@ mod tests {
     fn a_removed_name_can_be_added_again() {
         let mut state = State::new(Uniforms::default(), None);
         name(&mut state, "radius");
-        let _ = state.update(Message::Add);
+        let _ = state.update(Message::Candidate(candidate::Message::Submit));
         name(&mut state, "radius");
         assert!(state.candidate_check.is_err());
 
@@ -1004,7 +1031,7 @@ mod tests {
             Message::CancelTyping,
             Message::Close,
             Message::Candidate(candidate::Message::NameChanged("a".to_owned())),
-            Message::Add,
+            Message::Candidate(candidate::Message::Submit),
             Message::Remove("missing".to_owned()),
             Message::AddTime,
             Message::RemoveTime,

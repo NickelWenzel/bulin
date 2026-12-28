@@ -18,6 +18,7 @@ fn main() -> iced::Result {
     )
     // A close request first asks about unsaved work and waits for the folder's writes.
     .exit_on_close_request(false)
+    .title(Application::title)
     .theme(Application::theme)
     .settings(Application::settings())
     .fonts(matcha_iced::required_fonts().iter().copied())

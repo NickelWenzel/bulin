@@ -6,7 +6,7 @@ use num_traits::AsPrimitive;
 
 use super::editor::{self, Editor};
 use super::{ROW_HEIGHT, TYPING_ID, Typing};
-use crate::control::{outside, popover, scrub};
+use crate::control::{icon, outside, popover, scrub};
 use crate::core::color;
 use crate::core::uniform::{Type, Uniform};
 use crate::theme;
@@ -59,14 +59,14 @@ pub fn view<'a>(
         }
         Type::Float(_) | Type::VecFloat4(_) => fields::<f32>(uniform, typing, 0.01),
         Type::VecFloat2(_) => {
-            let anchor = button(text("xy").size(theme::BODY).center().height(Fill))
-                .on_press(super::Message::Uniform {
+            let anchor = icon::button(
+                icon::MOVE,
+                "Edit as a point",
+                Some(super::Message::Uniform {
                     name: uniform.name().to_owned(),
                     message: Message::Open,
-                })
-                .style(button::text)
-                .padding([0, 4])
-                .height(ROW_HEIGHT);
+                }),
+            );
 
             row![
                 fields::<f32>(uniform, typing, 0.01),
@@ -77,14 +77,14 @@ pub fn view<'a>(
             .into()
         }
         Type::VecFloat3(_) => {
-            let anchor = button(text("→").size(theme::BODY).center().height(Fill))
-                .on_press(super::Message::Uniform {
+            let anchor = icon::button(
+                icon::COMPASS,
+                "Edit as a direction",
+                Some(super::Message::Uniform {
                     name: uniform.name().to_owned(),
                     message: Message::Open,
-                })
-                .style(button::text)
-                .padding([0, 4])
-                .height(ROW_HEIGHT);
+                }),
+            );
 
             row![
                 fields::<f32>(uniform, typing, 0.01),
@@ -125,7 +125,7 @@ pub fn view<'a>(
                 name: uniform.name().to_owned(),
                 message: Message::Open,
             })
-            .style(button::text)
+            .style(theme::flat)
             .padding([0, 4])
             .width(FillPortion(3))
             .height(ROW_HEIGHT);
@@ -134,8 +134,12 @@ pub fn view<'a>(
         }
     };
 
-    row![text(uniform.name()).width(FillPortion(1)), fields]
-        .spacing(4)
+    let name = text(uniform.name())
+        .width(FillPortion(1))
+        .wrapping(text::Wrapping::None)
+        .ellipsis(text::Ellipsis::End);
+    row![name, fields]
+        .spacing(8)
         .height(ROW_HEIGHT)
         .align_y(Center)
         .into()

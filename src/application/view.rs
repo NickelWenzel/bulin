@@ -1,65 +1,59 @@
-use iced::widget::{center, column, container, mouse_area, opaque, row, stack, text};
-use iced::{Center, Element, Fill, Length, Theme, color};
+use iced::widget::{center, column, container, mouse_area, opaque, row, rule, space, stack, text};
+use iced::{Center, Element, Fill, Theme, color};
 
 use super::*;
+use crate::control::icon::{self, icon};
 
 impl Application {
     pub fn view(&self) -> Element<'_, Message> {
-        let panes = self
-            .layout
-            .view(|_, pane, _| match pane {
-                layout::PaneContent::Editor => {
-                    let editors = column![
-                        self.uniforms.view().map(Message::Uniforms),
-                        self.document.view().map(Message::Document),
-                    ];
-
-                    (container(editors).into(), None)
+        let panes = self.layout.view(
+            |pane| match pane {
+                layout::Pane::Editor => {
+                    let title = format!(
+                        "{}{}",
+                        self.document.label(),
+                        if self.is_dirty() { " •" } else { "" }
+                    );
+                    layout::pane(title, None, self.document.view().map(Message::Document))
                 }
-                layout::PaneContent::Viewer => (
-                    self.viewer.view().into(),
-                    self.viewer
-                        .error()
-                        .map(|error| format!("Shader error: {error}")),
+                layout::Pane::Preview => layout::pane("Preview", None, self.viewer.view()),
+                layout::Pane::Uniforms => layout::pane(
+                    "Uniforms",
+                    self.uniforms
+                        .controls()
+                        .map(|controls| controls.map(Message::Uniforms)),
+                    self.uniforms.view().map(Message::Uniforms),
                 ),
-            })
-            .on_drag(|e| Message::Layout(layout::Message::Dragged(e)))
-            .on_resize(10, |e| Message::Layout(layout::Message::Resized(e)));
-
-        let mut document = self.document.label().to_owned();
-        if self.is_dirty() {
-            document.push_str(" •");
-        }
-        let (location, status) = match &self.mode {
-            Mode::Project(_) => (document, None),
-            Mode::Folder(state) => (format!("{} · {document}", state.name()), state.status()),
-        };
-        let title = [Some(location.as_str()), self.notice.as_deref()]
-            .into_iter()
-            .chain([self.document.failure(), status])
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · ");
-        // Equal-width sides keep the title centered whatever the menu and status measure.
+            },
+            Message::Layout,
+        );
+        // Equal-width sides keep the title centered whatever the menus measure.
         let header = row![
             container(menu::view(self.menu, &self.mode, &self.settings).map(Message::Menu))
                 .width(Fill),
-            text(title),
-            container(text(self.document.status(&self.analyzer)).size(theme::SMALL))
-                .width(Fill)
-                .align_right(Fill),
+            text(self.title()),
+            space::horizontal(),
         ]
         .align_y(Center)
-        .padding([0, 10]);
+        .padding([2, 4]);
 
-        let panes = container(panes).width(Length::Fill).height(Length::Fill);
+        let panes = container(panes).width(Fill).height(Fill).style(theme::line);
         let body: Element<'_, Message> = match &self.mode {
             Mode::Project(_) => panes.into(),
-            Mode::Folder(state) => {
-                row![state.view(&self.document).map(Message::Folder), panes].into()
-            }
+            Mode::Folder(state) => row![
+                state.view(&self.document).map(Message::Folder),
+                line(rule::vertical(1)),
+                panes
+            ]
+            .into(),
         };
-        let content = column![header, body];
+        let content = column![
+            container(header).style(theme::panel),
+            line(rule::horizontal(1)),
+            container(body).height(Fill),
+            line(rule::horizontal(1)),
+            self.status(),
+        ];
         // The library entry that is open, which the library mustn't rename or delete.
         let current = match &self.mode {
             Mode::Folder(state) => state.handle().library_id(),
@@ -88,6 +82,67 @@ impl Application {
             .into()
     }
 
+    /// What went wrong or needs attention, and what the analyzer found.
+    fn status(&self) -> Element<'_, Message> {
+        let folder = match &self.mode {
+            Mode::Project(_) => None,
+            Mode::Folder(state) => state.status(),
+        };
+        let entry = |message| {
+            row![
+                icon(icon::WARNING).style(text::warning),
+                text(message).size(theme::SMALL),
+            ]
+            .spacing(4)
+            .align_y(Center)
+        };
+        let notice = self.notice.as_deref().map(|notice| {
+            entry(notice).push(icon::button(
+                icon::CLOSE,
+                "Dismiss",
+                Some(Message::DismissNotice),
+            ))
+        });
+        let messages = column![
+            notice,
+            self.document.failure().map(entry),
+            folder.map(entry),
+        ]
+        .spacing(4)
+        .width(Fill);
+
+        let analyzer = self.document.status(&self.analyzer);
+        let analyzer: Element<'_, Message> = match self.document.problems(&self.analyzer) {
+            Some((errors, warnings)) => {
+                let count = |glyph, count: usize| {
+                    row![icon(glyph).size(14), text(count).size(theme::SMALL)]
+                        .spacing(4)
+                        .align_y(Center)
+                };
+                icon::hint(
+                    row![count(icon::ERROR, errors), count(icon::WARNING, warnings)].spacing(8),
+                    analyzer,
+                )
+            }
+            None => text(analyzer).size(theme::SMALL).into(),
+        };
+
+        container(row![messages, analyzer].spacing(16).align_y(Center))
+            .padding([4, 8])
+            .style(theme::panel)
+            .into()
+    }
+
+    /// What the app works on and whether it has unsaved changes.
+    pub fn title(&self) -> String {
+        let document = self.document.label();
+        let mark = if self.is_dirty() { " •" } else { "" };
+        match &self.mode {
+            Mode::Project(_) => format!("{document}{mark}"),
+            Mode::Folder(state) => format!("{} · {document}{mark}", state.name()),
+        }
+    }
+
     /// How iced runs the app.
     pub fn settings() -> iced::Settings {
         iced::Settings {
@@ -101,6 +156,14 @@ impl Application {
     }
 }
 
+/// A line between two parts of the window, as strong as the one between two panes.
+fn line<'a>(rule: rule::Rule<'a, Theme>) -> rule::Rule<'a, Theme> {
+    rule.style(|theme: &Theme| rule::Style {
+        color: theme.palette().background.strong.color,
+        ..rule::default(theme)
+    })
+}
+
 /// `content` over a dimmed backdrop that swallows input, sending `on_blur` when clicked if there
 /// is one.
 fn modal<'a>(
@@ -108,7 +171,7 @@ fn modal<'a>(
     on_blur: Option<Message>,
 ) -> Element<'a, Message> {
     let backdrop = center(opaque(content)).style(|_theme| container::Style {
-        background: Some(color!(0x000000, 0.8).into()),
+        background: Some(color!(0x000000, 0.5).into()),
         ..container::Style::default()
     });
     match on_blur {
