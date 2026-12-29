@@ -73,6 +73,21 @@ impl Application {
                 self.program_changed();
                 task
             }
+            Some(layout::Instruction::SidebarCollapsed) => {
+                let was_in_explorer = match &mut self.mode {
+                    Mode::Folder(state) => {
+                        let was_in_explorer = state.is_in_explorer();
+                        state.hide_explorer();
+                        was_in_explorer
+                    }
+                    Mode::Project(_) => false,
+                };
+                if was_in_explorer {
+                    Task::batch([task, self.focus_document()])
+                } else {
+                    task
+                }
+            }
             None => task,
         }
     }
@@ -318,6 +333,7 @@ impl Application {
                             }
                         });
                     }
+                    menu::Message::ToggleExplorer => self.toggle_explorer(),
                     menu::Message::ToggleInlayHints => {
                         self.settings.editor.inlay_hints = !self.settings.editor.inlay_hints;
                         self.settings_changed(now)
@@ -700,10 +716,21 @@ impl Application {
                             Task::none()
                         };
                     }
+                    Some(core::settings::Command::ToggleExplorer) => {
+                        let task = self.toggle_explorer();
+                        return if is_second {
+                            Task::batch([self.focus_document(), task])
+                        } else {
+                            task
+                        };
+                    }
                     Some(core::settings::Command::FocusExplorer) => {
                         return match &mut self.mode {
                             Mode::Folder(state) => {
-                                state.focus_explorer(&self.documents).map(Message::Folder)
+                                let shown = self.layout.collapse_sidebar(false);
+                                let focus = state.focus_explorer(&self.documents);
+                                let shown = self.arranged(shown);
+                                Task::batch([shown, focus.map(Message::Folder)])
                             }
                             Mode::Project(_) if is_second => self.focus_document(),
                             Mode::Project(_) => Task::none(),
@@ -772,6 +799,18 @@ impl Application {
         self.documents.focus()
     }
 
+    /// Collapses the explorer or brings it back, in a folder.
+    fn toggle_explorer(&mut self) -> Task<Message> {
+        match self.mode {
+            Mode::Folder(_) => {
+                let is_collapsed = self.layout.is_sidebar_collapsed();
+                let action = self.layout.collapse_sidebar(!is_collapsed);
+                self.arranged(action)
+            }
+            Mode::Project(_) => Task::none(),
+        }
+    }
+
     /// Has the explorer leave the keys to something else.
     fn blur_explorer(&mut self) {
         if let Mode::Folder(state) = &mut self.mode {
@@ -801,9 +840,15 @@ impl Application {
                     Mode::Folder(_) => document.path().is_some_and(core::folder::is_shader),
                 }
         });
+        let work = match self.mode {
+            Mode::Project(_) => menu::Work::Project,
+            Mode::Folder(_) => menu::Work::Folder {
+                is_explorer_shown: !self.layout.is_sidebar_collapsed(),
+            },
+        };
         menu::entries(
             title,
-            &self.mode,
+            work,
             has_main && !is_main_in_front,
             can_set_main,
             &self.documents,

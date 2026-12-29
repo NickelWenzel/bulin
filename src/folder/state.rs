@@ -591,6 +591,16 @@ impl State {
         self.explorer.is_focused()
     }
 
+    /// Whether the user works in the explorer, naming an entry included.
+    pub fn is_in_explorer(&self) -> bool {
+        self.explorer.is_focused() || self.explorer.is_editing()
+    }
+
+    /// Takes in that the explorer doesn't show any more.
+    pub fn hide_explorer(&mut self) {
+        self.explorer.hide();
+    }
+
     /// Takes in that the keys go to something else than the explorer.
     pub fn blur_explorer(&mut self) {
         self.explorer.blur();

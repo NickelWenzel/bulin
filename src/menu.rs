@@ -4,7 +4,6 @@ use iced::keyboard::{self, key};
 use iced::widget::{button, column, mouse_area, rich_text, row, span, text};
 use iced::{Element, Event, Fill, Subscription, Theme, event, mouse, window};
 
-use crate::application::Mode;
 use crate::control::popover::popover;
 use crate::control::{icon, item};
 use crate::core;
@@ -63,6 +62,7 @@ pub enum Message {
     Redo,
     Find,
     Replace,
+    ToggleExplorer,
     ToggleInlayHints,
     ToggleWhitespace,
     /// Show the project's shader, whose tab may be closed.
@@ -80,6 +80,13 @@ pub enum Message {
     GoForward,
 
     Settings,
+}
+
+/// What the menus are for.
+#[derive(Debug, Clone, Copy)]
+pub enum Work {
+    Project,
+    Folder { is_explorer_shown: bool },
 }
 
 /// What a menu offers.
@@ -613,7 +620,7 @@ pub fn find(command: Command, entries: impl Fn(Title) -> Vec<Entry>) -> Option<M
 /// `can_show_main`, and the document in front become it only when `can_set_main`. The recent folders come before the recent projects.
 pub fn entries(
     title: Title,
-    mode: &Mode,
+    work: Work,
     can_show_main: bool,
     can_set_main: bool,
     documents: &documents::State,
@@ -650,8 +657,8 @@ pub fn entries(
     };
 
     let groups = match title {
-        Title::File => match mode {
-            Mode::Project(_) => vec![
+        Title::File => match work {
+            Work::Project => vec![
                 vec![
                     command("&New File", Command::NewFile, Message::NewFile),
                     command("&Open File…", Command::OpenFile, Message::OpenFile),
@@ -674,7 +681,7 @@ pub fn entries(
                     open_recent,
                 ],
             ],
-            Mode::Folder(_) => vec![
+            Work::Folder { .. } => vec![
                 vec![
                     entry("&Save", "Ctrl+S", Message::SaveFile),
                     command("&Close Tab", Command::CloseTab, Message::CloseTab),
@@ -727,6 +734,20 @@ pub fn entries(
             ]
         }
         Title::View => vec![
+            vec![Entry {
+                checked: matches!(
+                    work,
+                    Work::Folder {
+                        is_explorer_shown: true
+                    }
+                ),
+                message: matches!(work, Work::Folder { .. }).then_some(Message::ToggleExplorer),
+                ..command(
+                    "&Explorer",
+                    Command::ToggleExplorer,
+                    Message::ToggleExplorer,
+                )
+            }],
             vec![
                 Entry {
                     message: can_show_main.then_some(Message::ShowMain),

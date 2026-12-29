@@ -26,7 +26,8 @@ impl Application {
         }
     }
 
-    /// Has the tabs come back that the folder or the project just opened had.
+    /// Has the tabs come back that the folder or the project just opened had. The sidebar is as it
+    /// was right away, and shows in a folder that opens for the first time.
     pub(super) fn expect_tabs(&mut self) {
         self.restoring = self.place().and_then(|place| {
             let arrangement = self.recent.arrangement(&place)?.clone();
@@ -36,6 +37,12 @@ impl Application {
                 opened: None,
             })
         });
+        let is_collapsed = self
+            .restoring
+            .as_ref()
+            .is_some_and(|restoring| restoring.arrangement.is_sidebar_collapsed());
+        // Nothing has the keys in a folder that just opened.
+        let _ = self.layout.collapse_sidebar(is_collapsed);
     }
 
     /// Reads the files of the tabs to come back, once. A folder's wait for its first scan, which

@@ -461,6 +461,18 @@ impl State {
         self.focused
     }
 
+    /// Whether a name is being typed.
+    pub fn is_editing(&self) -> bool {
+        self.editing.is_some()
+    }
+
+    /// Takes in that it doesn't show any more, which gives up the name being typed.
+    pub fn hide(&mut self) {
+        self.stop_editing();
+        self.menu = None;
+        self.focused = false;
+    }
+
     /// Takes in that the keys go to something else.
     pub fn blur(&mut self) {
         self.focused = false;

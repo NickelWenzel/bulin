@@ -48,8 +48,9 @@ pub struct State {
     home: pane_grid::Pane,
     /// The pane the user turned to last, whose tab the shortcuts are about.
     focused: pane_grid::Pane,
-    /// The width of the sidebar, which every folder opens with.
+    /// The width of the sidebar, which every folder opens with. A collapsed one comes back with it.
     sidebar: f32,
+    is_sidebar_collapsed: bool,
     /// The tab whose menu is open, and the pane it is in.
     menu: Option<(pane_grid::Pane, Tab)>,
     /// The tab the user drags.
@@ -102,8 +103,8 @@ pub enum Message {
     Pressed(pane_grid::Pane),
     Dragged(pane_grid::DragEvent),
     Resized(pane_grid::ResizeEvent),
-    /// The user dragged the sidebar to this width.
-    SidebarResized(f32),
+    /// The user dragged the sidebar to this width, or shut.
+    SidebarResized(Option<f32>),
     Selected(Tab),
     Closed(Tab),
     /// The user double-clicked this tab.
@@ -133,6 +134,8 @@ pub enum Instruction {
     Close(documents::Id),
     /// The user wants this document to be the project's shader.
     SetMain(documents::Id),
+    /// The sidebar collapsed, so nothing in it can have the keys.
+    SidebarCollapsed,
 }
 
 impl Tab {
@@ -200,6 +203,7 @@ impl State {
             home,
             focused: home,
             sidebar: SIDEBAR,
+            is_sidebar_collapsed: false,
             menu: None,
             dragged: None,
         }
@@ -226,10 +230,12 @@ impl State {
                 Action::none()
             }
             Message::Dragged(_) => Action::none(),
-            Message::SidebarResized(width) => {
+            Message::SidebarResized(Some(width)) => {
                 self.sidebar = width;
+                self.is_sidebar_collapsed = false;
                 Action::none()
             }
+            Message::SidebarResized(None) => self.collapse_sidebar(true),
             Message::Selected(tab) => self.select(tab),
             Message::Closed(tab) => {
                 self.menu = None;
@@ -337,6 +343,20 @@ impl State {
         };
         group.shown = index;
         reveal_part(group.strip.clone(), tab.id())
+    }
+
+    pub fn is_sidebar_collapsed(&self) -> bool {
+        self.is_sidebar_collapsed
+    }
+
+    /// Collapses the sidebar, or brings it back as wide as it was.
+    pub fn collapse_sidebar(&mut self, is_collapsed: bool) -> Action<Instruction, Message> {
+        self.is_sidebar_collapsed = is_collapsed;
+        if is_collapsed {
+            Action::instruction(Instruction::SidebarCollapsed)
+        } else {
+            Action::none()
+        }
     }
 
     /// Closes the tab that shows in the focused pane.
@@ -599,7 +619,8 @@ impl State {
         dock(panes, regions, STRIP, on_drop).into()
     }
 
-    /// `sidebar` next to `panes`, sending `on_message` when the user drags the line between them.
+    /// `sidebar` next to `panes` unless it is collapsed, sending `on_message` when the user drags the
+    /// line between them.
     pub fn beside<'a, T: 'a>(
         &self,
         sidebar: impl Into<Element<'a, T>>,
@@ -608,7 +629,8 @@ impl State {
     ) -> Element<'a, T> {
         // The panes keep room for two next to each other.
         let min = [MIN_SIDEBAR, 2.0 * MIN_SIZE];
-        split(sidebar, panes, self.sidebar, min, move |width| {
+        let width = (!self.is_sidebar_collapsed).then_some(self.sidebar);
+        split(sidebar, panes, width, min, move |width| {
             on_message(Message::SidebarResized(width))
         })
         .into()
