@@ -30,6 +30,8 @@ pub enum Command {
     FocusMenuBar,
     FocusExplorer,
     ToggleExplorer,
+    ShowActions,
+    GoToFile,
     FocusPane1,
     FocusPane2,
     FocusPane3,
@@ -102,7 +104,7 @@ pub const SHADOWED: [&str; 36] = [
 ];
 
 impl Command {
-    pub const ALL: [Command; 49] = [
+    pub const ALL: [Command; 51] = [
         Command::NewFile,
         Command::OpenFile,
         Command::SaveFileAs,
@@ -125,6 +127,8 @@ impl Command {
         Command::FocusMenuBar,
         Command::FocusExplorer,
         Command::ToggleExplorer,
+        Command::ShowActions,
+        Command::GoToFile,
         Command::FocusPane1,
         Command::FocusPane2,
         Command::FocusPane3,
@@ -174,6 +178,8 @@ impl Command {
             Self::FocusMenuBar => "Focus Menu Bar",
             Self::FocusExplorer => "Focus Explorer",
             Self::ToggleExplorer => "Toggle Explorer",
+            Self::ShowActions => "Show All Actions",
+            Self::GoToFile => "Go to File",
             Self::ToggleInlayHints => "Toggle Inlay Hints",
             Self::ToggleWhitespace => "Toggle Whitespace",
             Self::CloseTab => "Close Tab",
@@ -237,6 +243,8 @@ impl Command {
             Self::FocusMenuBar => &["f10"],
             Self::FocusExplorer => &["ctrl+e", "ctrl+0"],
             Self::ToggleExplorer => &["ctrl+b"],
+            Self::ShowActions => &["ctrl+shift+p", "f1"],
+            Self::GoToFile => &["ctrl+p"],
             Self::ToggleInlayHints => &["ctrl+alt+i"],
             Self::ToggleWhitespace => &["ctrl+alt+w"],
             Self::CloseTab if cfg!(target_arch = "wasm32") => &["alt+w"],
@@ -301,6 +309,8 @@ impl Command {
                 | Self::FocusMenuBar
                 | Self::FocusExplorer
                 | Self::ToggleExplorer
+                | Self::ShowActions
+                | Self::GoToFile
                 | Self::ToggleInlayHints
                 | Self::ToggleWhitespace
                 | Self::CloseTab

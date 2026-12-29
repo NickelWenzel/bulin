@@ -7,6 +7,7 @@ pub mod archive;
 pub mod clock;
 pub mod color;
 pub mod folder;
+pub mod fuzzy;
 pub mod library;
 pub mod program;
 pub mod project;

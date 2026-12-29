@@ -55,7 +55,7 @@ pub struct State {
     explorer: explorer::State,
     /// The file being read to be opened, with what to select in it, until a later open supersedes
     /// it.
-    opening: Option<(Path, Option<Span>)>,
+    opening: Option<(Path, Arrival)>,
     /// Whether the file being read opens to stay.
     is_kept: bool,
     /// The file the user clicked last in the explorer and when, which tells a double click.
@@ -111,6 +111,16 @@ pub enum Message {
     },
     /// Time to check whether the settings were last edited long enough ago to write them.
     SettingsDue,
+}
+
+/// What happens in a file once it is open.
+enum Arrival {
+    /// Nothing, so the keys stay where they are.
+    Stay,
+    /// Its editor takes the keys.
+    Focus,
+    /// Its editor selects this and takes the keys.
+    Select(Span),
 }
 
 pub enum Instruction {
@@ -360,11 +370,11 @@ impl State {
                             },
                         );
                         self.is_kept = is_double;
-                        Action::task(self.open(path, None, documents, analyzer, settings))
+                        Action::task(self.open(path, Arrival::Stay, documents, analyzer, settings))
                     }
                     Some(explorer::Instruction::Keep(path)) => {
                         self.is_kept = true;
-                        Action::task(self.open(path, None, documents, analyzer, settings))
+                        Action::task(self.open(path, Arrival::Stay, documents, analyzer, settings))
                     }
                     Some(explorer::Instruction::SetMain(path)) => self.set_main(path, notice),
                     Some(
@@ -524,18 +534,14 @@ impl State {
                 Some(_) | None => Action::none(),
             },
             Message::Opened { path, result, .. } => {
-                let Some((_, span)) = self.opening.take_if(|(opening, _)| *opening == path) else {
+                let Some((_, arrival)) = self.opening.take_if(|(opening, _)| *opening == path)
+                else {
                     return Action::none();
                 };
                 match result {
-                    Ok(text) => Action::task(self.show(
-                        path,
-                        &text,
-                        span.as_ref(),
-                        documents,
-                        analyzer,
-                        settings,
-                    )),
+                    Ok(text) => Action::task(
+                        self.show(path, &text, &arrival, documents, analyzer, settings),
+                    ),
                     Err(error) => {
                         *notice = Some(format!("Could not open {path}: {error}"));
                         Action::none()
@@ -591,6 +597,18 @@ impl State {
         self.explorer.is_focused()
     }
 
+    /// Starts naming a new file or directory in the explorer.
+    pub fn create(&mut self, kind: Kind) -> Task<Message> {
+        let (dir, task) = self.explorer.start(kind);
+        let list = dir.map_or_else(Task::none, |dir| self.list(Some(dir)));
+        Task::batch([task.map(Message::Explorer), list])
+    }
+
+    /// The files whose texts are known.
+    pub fn texts(&self) -> impl Iterator<Item = &Path> {
+        self.mirror.files().keys()
+    }
+
     /// Whether the user works in the explorer, naming an entry included.
     pub fn is_in_explorer(&self) -> bool {
         self.explorer.is_focused() || self.explorer.is_editing()
@@ -644,7 +662,7 @@ impl State {
         settings: &core::Settings,
     ) -> Task<Message> {
         self.is_kept = false;
-        self.open(path, Some(span), documents, analyzer, settings)
+        self.open(path, Arrival::Select(span), documents, analyzer, settings)
     }
 
     /// The file the preview runs, if one is chosen.
@@ -680,15 +698,27 @@ impl State {
             return Task::none();
         };
         self.is_kept = true;
-        self.open(main, None, documents, analyzer, settings)
+        self.open(main, Arrival::Stay, documents, analyzer, settings)
+    }
+
+    /// Opens the folder file `path` to stay and gives its editor the keys.
+    pub fn show_file(
+        &mut self,
+        path: Path,
+        documents: &mut documents::State,
+        analyzer: &mut Analyzer,
+        settings: &core::Settings,
+    ) -> Task<Message> {
+        self.is_kept = true;
+        self.open(path, Arrival::Focus, documents, analyzer, settings)
     }
 
     /// Opens the folder file `path`, or turns to it when it is open, reading it first unless its text
-    /// is known. With a `span` to select, the editor takes focus.
+    /// is known. `arrival` says what happens there.
     fn open(
         &mut self,
         path: Path,
-        span: Option<Span>,
+        arrival: Arrival,
         documents: &mut documents::State,
         analyzer: &mut Analyzer,
         settings: &core::Settings,
@@ -699,7 +729,7 @@ impl State {
             if self.is_kept {
                 documents.keep(id);
             }
-            return select(&path, span.as_ref(), documents, analyzer);
+            return arrive(&path, &arrival, documents, analyzer);
         }
         // A queued write holds newer text than storage does.
         let text = self
@@ -708,10 +738,10 @@ impl State {
             .or_else(|| self.mirror.files().get(&path).map(String::as_str))
             .map(str::to_owned);
         if let Some(text) = text {
-            return self.show(path, &text, span.as_ref(), documents, analyzer, settings);
+            return self.show(path, &text, &arrival, documents, analyzer, settings);
         }
 
-        self.opening = Some((path.clone(), span));
+        self.opening = Some((path.clone(), arrival));
         let session = self.session;
         Task::perform(read(self.handle.clone(), path.clone()), move |result| {
             Message::Opened {
@@ -727,7 +757,7 @@ impl State {
         &self,
         path: Path,
         text: &str,
-        span: Option<&Span>,
+        arrival: &Arrival,
         documents: &mut documents::State,
         analyzer: &mut Analyzer,
         settings: &core::Settings,
@@ -738,7 +768,7 @@ impl State {
         } else {
             documents.open_temporarily(location, text, analyzer, settings)
         };
-        select(&path, span, documents, analyzer)
+        arrive(&path, arrival, documents, analyzer)
     }
 
     /// Keeps changes on disk from touching the documents while the user answers a question.
@@ -1150,18 +1180,24 @@ impl State {
     }
 }
 
-/// Selects `span` in the open folder file `path` and gives its editor focus, if there is one.
-fn select(
+/// Does what `arrival` says in the open folder file `path`.
+fn arrive(
     path: &Path,
-    span: Option<&Span>,
+    arrival: &Arrival,
     documents: &mut documents::State,
     analyzer: &mut Analyzer,
 ) -> Task<Message> {
-    let (Some(span), Some(document)) = (span, documents.at_mut(path)) else {
+    let Some(document) = documents.at_mut(path) else {
         return Task::none();
     };
-    document.select(span, analyzer);
-    document.focus()
+    match arrival {
+        Arrival::Stay => Task::none(),
+        Arrival::Focus => document.focus(),
+        Arrival::Select(span) => {
+            document.select(span, analyzer);
+            document.focus()
+        }
+    }
 }
 
 /// Watches the folder at `handle` for the `session`th opening: first a scan of its files, then

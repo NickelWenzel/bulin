@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
 use native::stream;
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{Handle, create_dir, read, remove, rename, scan_dir, write};
+pub use native::{Handle, create_dir, files, read, remove, rename, scan_dir, write};
 #[cfg(test)]
 pub use queue::{Op, Write};
 pub use state::{Instruction, Message, State};
@@ -27,7 +27,7 @@ pub(crate) use web::store_project;
 #[cfg(target_arch = "wasm32")]
 use web::stream;
 #[cfg(target_arch = "wasm32")]
-pub use web::{Handle, create_dir, read, remove, rename, scan, scan_dir, write};
+pub use web::{Handle, create_dir, files, read, remove, rename, scan, scan_dir, write};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::core::folder::Change;

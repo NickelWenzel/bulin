@@ -63,6 +63,8 @@ pub enum Message {
     Find,
     Replace,
     ToggleExplorer,
+    ShowActions,
+    GoToFile,
     ToggleInlayHints,
     ToggleWhitespace,
     /// Show the project's shader, whose tab may be closed.
@@ -93,9 +95,9 @@ pub enum Work {
 pub struct Entry {
     label: Label,
     /// The command that does the same, if there is one.
-    command: Option<Command>,
+    pub command: Option<Command>,
     /// The keys that do the same, or nothing.
-    shortcut: String,
+    pub shortcut: String,
     /// Whether what it toggles is on.
     checked: bool,
     /// What it sends, unless it can't be used now.
@@ -114,6 +116,10 @@ struct Label {
 impl Entry {
     fn is_enabled(&self) -> bool {
         self.message.is_some()
+    }
+
+    pub fn name(&self) -> &str {
+        &self.label.text
     }
 
     #[cfg(test)]
@@ -734,6 +740,10 @@ pub fn entries(
             ]
         }
         Title::View => vec![
+            vec![
+                command("All A&ctions…", Command::ShowActions, Message::ShowActions),
+                command("&Go to File…", Command::GoToFile, Message::GoToFile),
+            ],
             vec![Entry {
                 checked: matches!(
                     work,

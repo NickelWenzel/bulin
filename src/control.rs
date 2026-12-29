@@ -12,3 +12,4 @@ pub mod reveal;
 pub mod scrub;
 pub mod split;
 pub mod trackball;
+pub mod typing;

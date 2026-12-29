@@ -5,6 +5,7 @@ use iced::time::Instant;
 use super::transition::{Busy, Step};
 use super::*;
 use crate::action::Action;
+use crate::palette::{self, Search};
 
 impl Application {
     pub fn update(&mut self, message: Message, now: Instant) -> Task<Message> {
@@ -49,7 +50,10 @@ impl Application {
     }
 
     /// Has the documents follow what the user did to the tabs.
-    fn arranged(&mut self, action: Action<layout::Instruction, layout::Message>) -> Task<Message> {
+    pub(super) fn arranged(
+        &mut self,
+        action: Action<layout::Instruction, layout::Message>,
+    ) -> Task<Message> {
         let task = action.task.map(Message::Layout);
         match action.instruction {
             Some(layout::Instruction::Used(id)) => {
@@ -92,7 +96,7 @@ impl Application {
         }
     }
 
-    fn handle(&mut self, message: Message, now: Instant) -> Task<Message> {
+    pub(super) fn handle(&mut self, message: Message, now: Instant) -> Task<Message> {
         match message {
             Message::Documents(message) => {
                 let action =
@@ -103,48 +107,7 @@ impl Application {
             Message::Save => self.save(),
             Message::Uniforms(message) => {
                 let action = self.uniforms.update(message);
-                let task = action.task.map(Message::Uniforms);
-                match action.instruction {
-                    Some(uniforms::Instruction::Edited) => {
-                        self.viewer.set_values(core::program::bytes(
-                            self.uniforms.time(),
-                            self.uniforms.uniforms(),
-                        ));
-                        match &mut self.mode {
-                            Mode::Folder(state) => {
-                                state.edited(self.uniforms.uniforms(), self.uniforms.clock(), now)
-                            }
-                            Mode::Project(state) => state.uniforms_edited(),
-                        }
-                        task
-                    }
-                    Some(uniforms::Instruction::Ticked) => {
-                        self.viewer.set_values(core::program::bytes(
-                            self.uniforms.time(),
-                            self.uniforms.uniforms(),
-                        ));
-                        if let Mode::Folder(state) = &mut self.mode {
-                            state.ticked(self.uniforms.clock());
-                        }
-                        task
-                    }
-                    Some(uniforms::Instruction::Layout) => {
-                        self.program_changed();
-                        match &mut self.mode {
-                            Mode::Folder(state) => Task::batch([
-                                task,
-                                state
-                                    .layout_changed(self.uniforms.uniforms(), self.uniforms.clock())
-                                    .map(Message::Folder),
-                            ]),
-                            Mode::Project(state) => {
-                                state.uniforms_edited();
-                                task
-                            }
-                        }
-                    }
-                    None => task,
-                }
+                self.uniforms_updated(action, now)
             }
             Message::Layout(message) => {
                 let action = self.layout.update(message);
@@ -334,6 +297,8 @@ impl Application {
                         });
                     }
                     menu::Message::ToggleExplorer => self.toggle_explorer(),
+                    menu::Message::ShowActions => return self.open_palette(Search::Actions),
+                    menu::Message::GoToFile => return self.open_palette(Search::Files),
                     menu::Message::ToggleInlayHints => {
                         self.settings.editor.inlay_hints = !self.settings.editor.inlay_hints;
                         self.settings_changed(now)
@@ -556,6 +521,34 @@ impl Application {
                     None => task,
                 }
             }
+            Message::Palette(message) => {
+                let Some(Modal::Palette(state)) = &mut self.modal else {
+                    return Task::none();
+                };
+                let action = state.update(message);
+                let task = action.task.map(Message::Palette);
+                match action.instruction {
+                    Some(palette::Instruction::Pick(pick)) => {
+                        self.modal = None;
+                        Task::batch([task, self.pick(pick, now)])
+                    }
+                    None => task,
+                }
+            }
+            Message::FilesListed(session, files) => {
+                let files = match files {
+                    Ok(files) if session == self.sessions => self.files(files),
+                    Ok(_) => return Task::none(),
+                    Err(error) => {
+                        self.notice = Some(format!("Could not list the folder's files: {error}"));
+                        return Task::none();
+                    }
+                };
+                match &mut self.modal {
+                    Some(Modal::Palette(state)) => state.list(files).map(Message::Palette),
+                    Some(Modal::Settings(_)) | None => Task::none(),
+                }
+            }
             Message::FolderSettings {
                 session,
                 handle,
@@ -641,129 +634,13 @@ impl Application {
                         return self.open_menu(title);
                     }
                 }
-                // The editor already ran its own commands' chords.
                 match command {
-                    Some(core::settings::Command::ToggleInlayHints) => {
-                        self.settings.editor.inlay_hints = !self.settings.editor.inlay_hints;
+                    // The editor already ran its own commands' chords.
+                    Some(command) if !command.is_editor() => {
+                        self.run_command(command, is_second, now)
                     }
-                    Some(core::settings::Command::ToggleWhitespace) => {
-                        self.settings.editor.render_whitespace =
-                            !self.settings.editor.render_whitespace;
-                    }
-                    // Behind a modal or a question the user doesn't look at the tabs.
-                    Some(_) if self.is_covered() => return Task::none(),
-                    Some(core::settings::Command::CloseTab) => {
-                        let action = self.layout.close_shown();
-                        return self.arranged(action);
-                    }
-                    Some(core::settings::Command::NextTab) => {
-                        self.blur_explorer();
-                        let action = self.layout.turn(1);
-                        return self.arranged(action);
-                    }
-                    Some(core::settings::Command::PreviousTab) => {
-                        self.blur_explorer();
-                        let action = self.layout.turn(-1);
-                        return self.arranged(action);
-                    }
-                    Some(core::settings::Command::MoveTabRight) => {
-                        let action = self.layout.send(layout::Side::Right);
-                        return self.arranged(action);
-                    }
-                    Some(core::settings::Command::MoveTabLeft) => {
-                        let action = self.layout.send(layout::Side::Left);
-                        return self.arranged(action);
-                    }
-                    Some(core::settings::Command::GoBack) => return self.go(-1),
-                    Some(core::settings::Command::GoForward) => return self.go(1),
-                    Some(core::settings::Command::ShowPreview) => {
-                        return self.layout.show(layout::Tab::Preview).map(Message::Layout);
-                    }
-                    Some(core::settings::Command::ShowUniforms) => {
-                        return self.layout.show(layout::Tab::Uniforms).map(Message::Layout);
-                    }
-                    Some(
-                        command @ (core::settings::Command::AddComment
-                        | core::settings::Command::RemoveComment),
-                    ) => {
-                        // The user may be in the explorer, or have another tab over the document.
-                        let is_in_explorer = match &self.mode {
-                            Mode::Folder(state) => state.is_explorer_focused(),
-                            Mode::Project(_) => false,
-                        };
-                        let is_shown = self
-                            .documents
-                            .active()
-                            .is_some_and(|(id, _)| self.layout.is_shown(layout::Tab::Document(id)));
-                        if is_in_explorer || !is_shown {
-                            return Task::none();
-                        }
-                        let action = self.documents.with_active(|document| {
-                            if command == core::settings::Command::AddComment {
-                                document.comment(now, &mut self.analyzer)
-                            } else {
-                                document.uncomment(now, &mut self.analyzer)
-                            }
-                        });
-                        let task = self.document_updated(action);
-                        return Task::batch([self.focus_document(), task]);
-                    }
-                    Some(core::settings::Command::PreviewTab) => {
-                        self.is_previewing_tab = true;
-                        return if is_second {
-                            self.focus_document()
-                        } else {
-                            Task::none()
-                        };
-                    }
-                    Some(core::settings::Command::ToggleExplorer) => {
-                        let task = self.toggle_explorer();
-                        return if is_second {
-                            Task::batch([self.focus_document(), task])
-                        } else {
-                            task
-                        };
-                    }
-                    Some(core::settings::Command::FocusExplorer) => {
-                        return match &mut self.mode {
-                            Mode::Folder(state) => {
-                                let shown = self.layout.collapse_sidebar(false);
-                                let focus = state.focus_explorer(&self.documents);
-                                let shown = self.arranged(shown);
-                                Task::batch([shown, focus.map(Message::Folder)])
-                            }
-                            Mode::Project(_) if is_second => self.focus_document(),
-                            Mode::Project(_) => Task::none(),
-                        };
-                    }
-                    Some(core::settings::Command::FocusMenuBar) => {
-                        self.menu.focus();
-                        return operate(focusable::unfocus());
-                    }
-                    Some(command) => {
-                        if let Some(number) = command.pane() {
-                            let Some(action) = self.layout.focus(number) else {
-                                return Task::none();
-                            };
-                            self.blur_explorer();
-                            return self.arranged(action);
-                        }
-                        // The others are entries of the menus or the editor's own.
-                        return match menu::find(command, |title| self.entries(title)) {
-                            Some(_) if command.is_editor() => Task::none(),
-                            Some(menu::Message::Show(title)) => self.open_menu(title),
-                            Some(message) => self.handle(Message::Menu(message), now),
-                            None if is_second => self.focus_document(),
-                            None => Task::none(),
-                        };
-                    }
-                    None => return Task::none(),
-                }
-                let task = self.settings_changed(now);
-                if is_second {
-                    Task::batch([self.focus_document(), task])
-                } else {
-                    task
+                    Some(_) if is_second && !self.is_covered() => self.focus_document(),
+                    Some(_) | None => Task::none(),
                 }
             }
             Message::ChordDropped => {
@@ -794,7 +671,7 @@ impl Application {
     }
 
     /// Gives the editor of the document the user works on the keys.
-    fn focus_document(&mut self) -> Task<Message> {
+    pub(super) fn focus_document(&mut self) -> Task<Message> {
         self.blur_explorer();
         self.documents.focus()
     }
@@ -865,8 +742,194 @@ impl Application {
         operate(focusable::unfocus())
     }
 
+    /// Acts on what a change to the uniforms asks for, returning its task.
+    pub(super) fn uniforms_updated(
+        &mut self,
+        action: Action<uniforms::Instruction, uniforms::Message>,
+        now: Instant,
+    ) -> Task<Message> {
+        let task = action.task.map(Message::Uniforms);
+        match action.instruction {
+            Some(uniforms::Instruction::Edited) => {
+                self.viewer.set_values(core::program::bytes(
+                    self.uniforms.time(),
+                    self.uniforms.uniforms(),
+                ));
+                match &mut self.mode {
+                    Mode::Folder(state) => {
+                        state.edited(self.uniforms.uniforms(), self.uniforms.clock(), now)
+                    }
+                    Mode::Project(state) => state.uniforms_edited(),
+                }
+                task
+            }
+            Some(uniforms::Instruction::Ticked) => {
+                self.viewer.set_values(core::program::bytes(
+                    self.uniforms.time(),
+                    self.uniforms.uniforms(),
+                ));
+                if let Mode::Folder(state) = &mut self.mode {
+                    state.ticked(self.uniforms.clock());
+                }
+                task
+            }
+            Some(uniforms::Instruction::Layout) => {
+                self.program_changed();
+                match &mut self.mode {
+                    Mode::Folder(state) => Task::batch([
+                        task,
+                        state
+                            .layout_changed(self.uniforms.uniforms(), self.uniforms.clock())
+                            .map(Message::Folder),
+                    ]),
+                    Mode::Project(state) => {
+                        state.uniforms_edited();
+                        task
+                    }
+                }
+            }
+            None => task,
+        }
+    }
+
+    /// Runs `command`, one of bulin's own. `was_unfocused` says that the editor lost the keys on the
+    /// way here, so it gets them back.
+    pub(super) fn run_command(
+        &mut self,
+        command: core::settings::Command,
+        was_unfocused: bool,
+        now: Instant,
+    ) -> Task<Message> {
+        match command {
+            core::settings::Command::ToggleInlayHints => {
+                self.settings.editor.inlay_hints = !self.settings.editor.inlay_hints;
+            }
+            core::settings::Command::ToggleWhitespace => {
+                self.settings.editor.render_whitespace = !self.settings.editor.render_whitespace;
+            }
+            core::settings::Command::ShowActions | core::settings::Command::GoToFile
+                if matches!(self.modal, Some(Modal::Palette(_))) || !self.is_covered() =>
+            {
+                return self.open_palette(if command == core::settings::Command::GoToFile {
+                    Search::Files
+                } else {
+                    Search::Actions
+                });
+            }
+            // Behind a modal or a question the user doesn't look at the tabs.
+            _ if self.is_covered() => return Task::none(),
+            core::settings::Command::CloseTab => {
+                let action = self.layout.close_shown();
+                return self.arranged(action);
+            }
+            core::settings::Command::NextTab => {
+                self.blur_explorer();
+                let action = self.layout.turn(1);
+                return self.arranged(action);
+            }
+            core::settings::Command::PreviousTab => {
+                self.blur_explorer();
+                let action = self.layout.turn(-1);
+                return self.arranged(action);
+            }
+            core::settings::Command::MoveTabRight => {
+                let action = self.layout.send(layout::Side::Right);
+                return self.arranged(action);
+            }
+            core::settings::Command::MoveTabLeft => {
+                let action = self.layout.send(layout::Side::Left);
+                return self.arranged(action);
+            }
+            core::settings::Command::GoBack => return self.go(-1),
+            core::settings::Command::GoForward => return self.go(1),
+            core::settings::Command::ShowPreview => {
+                return self.layout.show(layout::Tab::Preview).map(Message::Layout);
+            }
+            core::settings::Command::ShowUniforms => {
+                return self.layout.show(layout::Tab::Uniforms).map(Message::Layout);
+            }
+            core::settings::Command::AddComment | core::settings::Command::RemoveComment => {
+                // The user may be in the explorer, or have another tab over the document.
+                let is_in_explorer = match &self.mode {
+                    Mode::Folder(state) => state.is_explorer_focused(),
+                    Mode::Project(_) => false,
+                };
+                let is_shown = self
+                    .documents
+                    .active()
+                    .is_some_and(|(id, _)| self.layout.is_shown(layout::Tab::Document(id)));
+                if is_in_explorer || !is_shown {
+                    return Task::none();
+                }
+                let action = self.documents.with_active(|document| {
+                    if command == core::settings::Command::AddComment {
+                        document.comment(now, &mut self.analyzer)
+                    } else {
+                        document.uncomment(now, &mut self.analyzer)
+                    }
+                });
+                let task = self.document_updated(action);
+                return Task::batch([self.focus_document(), task]);
+            }
+            core::settings::Command::PreviewTab => {
+                self.is_previewing_tab = true;
+                return if was_unfocused {
+                    self.focus_document()
+                } else {
+                    Task::none()
+                };
+            }
+            core::settings::Command::ToggleExplorer => {
+                let task = self.toggle_explorer();
+                return if was_unfocused {
+                    Task::batch([self.focus_document(), task])
+                } else {
+                    task
+                };
+            }
+            core::settings::Command::FocusExplorer => {
+                return match &mut self.mode {
+                    Mode::Folder(state) => {
+                        let shown = self.layout.collapse_sidebar(false);
+                        let focus = state.focus_explorer(&self.documents);
+                        let shown = self.arranged(shown);
+                        Task::batch([shown, focus.map(Message::Folder)])
+                    }
+                    Mode::Project(_) if was_unfocused => self.focus_document(),
+                    Mode::Project(_) => Task::none(),
+                };
+            }
+            core::settings::Command::FocusMenuBar => {
+                self.menu.focus();
+                return operate(focusable::unfocus());
+            }
+            command => {
+                if let Some(number) = command.pane() {
+                    let Some(action) = self.layout.focus(number) else {
+                        return Task::none();
+                    };
+                    self.blur_explorer();
+                    return self.arranged(action);
+                }
+                // The others are entries of the menus.
+                return match menu::find(command, |title| self.entries(title)) {
+                    Some(menu::Message::Show(title)) => self.open_menu(title),
+                    Some(message) => self.handle(Message::Menu(message), now),
+                    None if was_unfocused => self.focus_document(),
+                    None => Task::none(),
+                };
+            }
+        }
+        let task = self.settings_changed(now);
+        if was_unfocused {
+            Task::batch([self.focus_document(), task])
+        } else {
+            task
+        }
+    }
+
     /// Acts on what a change to the document asks for, returning its task.
-    fn document_updated(
+    pub(super) fn document_updated(
         &mut self,
         action: Action<document::Instruction, documents::Message>,
     ) -> Task<Message> {
@@ -1098,12 +1161,19 @@ impl Application {
     /// Restarts the analyzer on `workspace`, returning its events. The documents close,
     /// since they belong to what the old server analyzed.
     fn restart(&mut self, workspace: analyzer::Workspace) -> Task<Message> {
+        self.close_palette();
         self.documents.clear(&mut self.analyzer);
         let events = self.analyzer.restart(workspace);
         let generation = self.analyzer.generation();
         let (events, handle) = Task::run(events, Message::Analyzer.with(generation)).abortable();
         self.analyzer_events = handle.abort_on_drop();
         events
+    }
+
+    /// Closes the palette, whose entries are about what was open.
+    fn close_palette(&mut self) {
+        self.modal
+            .take_if(|modal| matches!(modal, Modal::Palette(_)));
     }
 
     /// Makes the editor follow the settings and saves them.
@@ -1170,6 +1240,7 @@ impl Application {
 
     /// Makes `project`, saved in `file` when it is, what the editor works on.
     pub(super) fn load(&mut self, file: Option<file::Name>, project: core::Project) {
+        self.close_palette();
         self.documents
             .open_project(&project.shader, &mut self.analyzer, &self.settings);
         self.uniforms = uniforms::State::new(project.uniforms, project.clock);

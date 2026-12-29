@@ -100,11 +100,22 @@ impl Application {
         // The content keeps its place in the widget tree whether a modal is open or not, so
         // opening one doesn't reset the editor's document, the combo box or the panes.
         let layer = self.modal.as_ref().map(|layer| match layer {
-            Modal::Settings(state) => state.view(&self.settings).map(Message::Settings),
+            Modal::Settings(state) => modal(
+                state.view(&self.settings).map(Message::Settings),
+                Some(Message::CloseModal),
+            ),
+            // The panes stay in sight behind it, where the user looks for something.
+            Modal::Palette(state) => {
+                let palette = container(opaque(state.view().map(Message::Palette)))
+                    .center_x(Fill)
+                    .height(Fill)
+                    .padding([4, 16]);
+                opaque(mouse_area(palette).on_press(Message::CloseModal))
+            }
         });
 
         let layers = [
-            layer.map(|layer| modal(layer, Some(Message::CloseModal))),
+            layer,
             self.opener
                 .view(current)
                 .map(|opener| modal(opener.map(Message::Opener), Some(Message::Escape))),

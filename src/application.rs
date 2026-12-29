@@ -1,3 +1,4 @@
+mod palette;
 mod restore;
 mod subscription;
 #[cfg(test)]
@@ -63,6 +64,7 @@ pub struct Application {
 /// What the layer over the content shows.
 enum Modal {
     Settings(settings::State),
+    Palette(crate::palette::State),
 }
 
 /// What the editor works on: a project, or a folder of files.
@@ -91,6 +93,9 @@ pub enum Message {
     Escape,
     Menu(menu::Message),
     Settings(settings::Message),
+    Palette(crate::palette::Message),
+    /// The files of the folder opened in this session, for the palette.
+    FilesListed(u64, Result<Vec<core::folder::Path>, folder::Error>),
     FolderSettings {
         session: u64,
         handle: folder::Handle,
