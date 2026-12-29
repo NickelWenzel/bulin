@@ -2722,7 +2722,11 @@ fn the_menus_offer_every_action_of_a_project_and_of_a_folder() {
         "Show(Recent)",
         "CloseFolder",
     ];
-    assert_eq!(offered(&driver), [&folder[..], &edit, &view].concat());
+    let explorer = ["ToggleExplorer"];
+    assert_eq!(
+        offered(&driver),
+        [&folder[..], &edit, &explorer, &view].concat()
+    );
 
     driver.app.settings.editor.find = false;
     assert!(!offered(&driver).contains(&"Find".to_owned()));
@@ -3866,4 +3870,60 @@ fn the_explorer_takes_the_keys_by_shortcut() {
     type_keys(&mut driver, "ctrl+1");
     walk(&mut driver, key::Named::Enter);
     assert!(is_at(&driver, "other.wesl"));
+}
+
+#[test]
+fn the_explorer_collapses_and_comes_back() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    let is_collapsed = |driver: &Driver| driver.app.layout.is_sidebar_collapsed();
+    type_keys(&mut driver, "ctrl+b");
+    assert!(!is_collapsed(&driver), "a project has no explorer");
+
+    driver.enter(&dir);
+    type_keys(&mut driver, "ctrl+b");
+    assert!(is_collapsed(&driver));
+    type_keys(&mut driver, "ctrl+b");
+    assert!(!is_collapsed(&driver));
+
+    // Collapsing takes the keys from it, by whatever way.
+    let is_in_explorer = |driver: &Driver| match &driver.app.mode {
+        Mode::Folder(state) => state.is_in_explorer(),
+        Mode::Project(_) => false,
+    };
+    for collapse in [
+        Message::Menu(menu::Message::ToggleExplorer),
+        Message::Layout(layout::Message::SidebarResized(None)),
+    ] {
+        type_keys(&mut driver, "ctrl+e");
+        assert!(!is_collapsed(&driver), "focusing it brings it back");
+        driver.explore(explorer::Message::NewFile(None));
+        assert!(is_in_explorer(&driver));
+        driver.update(collapse);
+        assert!(is_collapsed(&driver));
+        assert!(!is_in_explorer(&driver));
+    }
+}
+
+#[test]
+fn a_folder_remembers_that_its_explorer_is_collapsed() {
+    let (dir, other) = (folder(), folder());
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    type_keys(&mut driver, "ctrl+b");
+
+    let close = |driver: &mut Driver| {
+        driver.update(Message::Menu(menu::Message::CloseFolder));
+        driver.pump();
+    };
+    close(&mut driver);
+    driver.enter(&other);
+    assert!(driver.is_folder());
+    assert!(!driver.app.layout.is_sidebar_collapsed(), "it is new");
+
+    close(&mut driver);
+    driver.enter(&dir);
+    assert!(driver.app.layout.is_sidebar_collapsed());
+    restore(&mut driver);
+    assert!(driver.app.layout.is_sidebar_collapsed());
 }

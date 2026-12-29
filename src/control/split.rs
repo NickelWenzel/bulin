@@ -1,4 +1,5 @@
-//! Two parts side by side, with a line between them that a drag moves.
+//! Two parts side by side, with a line between them that a drag moves. The left part collapses when
+//! the line gets close to its edge.
 
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Layout, Shell, Widget, layout, overlay, renderer};
@@ -17,22 +18,23 @@ const RIGHT: f32 = 6.0;
 /// Shows a left part of a width the user can drag and a right part that takes the rest.
 pub struct Split<'a, Message, Renderer> {
     parts: [Element<'a, Message, Theme, Renderer>; 2],
-    width: f32,
+    /// The width of the left part, or `None` while it is collapsed.
+    width: Option<f32>,
     /// The smallest width of each part.
     min: [f32; 2],
-    on_resize: Box<dyn Fn(f32) -> Message + 'a>,
+    on_resize: Box<dyn Fn(Option<f32>) -> Message + 'a>,
     /// Whether the line shows that it can be dragged, once drawn.
     highlighted: Option<bool>,
 }
 
-/// A [`Split`] with `left` as wide as `width`, as far as `min` leaves room for both. It sends
-/// `on_resize` with each width a drag reaches.
+/// A [`Split`] with `left` as wide as `width`, as far as `min` leaves room for both, or collapsed
+/// without one. It sends `on_resize` with each width a drag reaches, `None` collapsing it.
 pub fn split<'a, Message, Renderer>(
     left: impl Into<Element<'a, Message, Theme, Renderer>>,
     right: impl Into<Element<'a, Message, Theme, Renderer>>,
-    width: f32,
+    width: Option<f32>,
     min: [f32; 2],
-    on_resize: impl Fn(f32) -> Message + 'a,
+    on_resize: impl Fn(Option<f32>) -> Message + 'a,
 ) -> Split<'a, Message, Renderer> {
     Split {
         parts: [left.into(), right.into()],
@@ -53,11 +55,21 @@ fn clamp(width: f32, [left, right]: [f32; 2], total: f32) -> f32 {
     width.max(left).min(total - LINE - right).max(0.0)
 }
 
+/// The width of the left part when a drag asks for `width`, as [`clamp`] does, or `None` when that
+/// is less than half of its smallest one.
+fn snap(width: f32, min: [f32; 2], total: f32) -> Option<f32> {
+    (width >= min[0] / 2.0).then(|| clamp(width, min, total))
+}
+
 impl<Message, Renderer> Split<'_, Message, Renderer> {
-    /// The line in a split with these `bounds`.
+    /// The line in a split with these `bounds`. It is at the left edge while the left part is
+    /// collapsed.
     fn line(&self, bounds: Rectangle) -> Rectangle {
+        let left = self
+            .width
+            .map_or(0.0, |width| clamp(width, self.min, bounds.width));
         Rectangle {
-            x: bounds.x + clamp(self.width, self.min, bounds.width),
+            x: bounds.x + left,
             width: LINE,
             ..bounds
         }
@@ -97,8 +109,14 @@ where
 
     fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) {
         let size = limits.max;
-        let left = clamp(self.width, self.min, size.width);
-        let start = left + LINE;
+        let (left, start) = match self.width {
+            Some(width) => {
+                let left = clamp(width, self.min, size.width);
+                (left, left + LINE)
+            }
+            // Nothing shows of the left part, but it keeps how far it is scrolled.
+            None => (self.min[0], 0.0),
+        };
         let places = [(0.0, left), (start, (size.width - start).max(0.0))];
 
         for ((part, tree), (x, width)) in self.parts.iter_mut().zip(&mut tree.children).zip(places)
@@ -156,7 +174,7 @@ where
                 if let Some(offset) = state.0
                     && let Some(Point { x, .. }) = cursor.observe().position()
                 {
-                    let width = clamp(x - offset - bounds.x, self.min, bounds.width);
+                    let width = snap(x - offset - bounds.x, self.min, bounds.width);
                     if width != self.width {
                         shell.publish((self.on_resize)(width));
                     }
@@ -189,6 +207,7 @@ where
             .parts
             .iter_mut()
             .zip(layout.iter_mut(&mut tree.children))
+            .skip(usize::from(self.width.is_none()))
         {
             part.as_widget_mut()
                 .update(tree, event, layout, cursor, renderer, shell, viewport);
@@ -209,6 +228,7 @@ where
         self.parts
             .iter()
             .zip(layout.iter(&tree.children))
+            .skip(usize::from(self.width.is_none()))
             .map(|(part, (layout, tree))| {
                 part.as_widget()
                     .mouse_interaction(tree, layout, cursor, viewport, renderer)
@@ -227,7 +247,12 @@ where
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        for (part, (layout, tree)) in self.parts.iter().zip(layout.iter(&tree.children)) {
+        for (part, (layout, tree)) in self
+            .parts
+            .iter()
+            .zip(layout.iter(&tree.children))
+            .skip(usize::from(self.width.is_none()))
+        {
             part.as_widget()
                 .draw(tree, renderer, theme, style, layout, cursor, viewport);
         }
@@ -238,6 +263,8 @@ where
         let (line, color) = if self.highlighted.unwrap_or(false) {
             let wide = Rectangle { width: 2.0, ..line };
             (wide, palette.primary.base.color)
+        } else if self.width.is_none() {
+            return;
         } else {
             (line, palette.background.strong.color)
         };
@@ -262,15 +289,15 @@ where
         translation: Vector,
         window: Size,
     ) -> Vec<overlay::Element<'b, Message, Theme, Renderer>> {
-        overlay::from_children(
-            &mut self.parts,
-            tree,
-            layout,
-            renderer,
-            viewport,
-            translation,
-            window,
-        )
+        self.parts
+            .iter_mut()
+            .zip(layout.iter_mut(&mut tree.children))
+            .skip(usize::from(self.width.is_none()))
+            .flat_map(|(part, (layout, tree))| {
+                part.as_widget_mut()
+                    .overlay(tree, layout, renderer, viewport, translation, window)
+            })
+            .collect()
     }
 }
 
@@ -295,6 +322,15 @@ mod tests {
         assert_eq!(clamp(300.0, min, 1000.0), 300.0);
         assert_eq!(clamp(20.0, min, 1000.0), 160.0);
         assert_eq!(clamp(990.0, min, 1000.0), 759.0);
+    }
+
+    #[test]
+    fn a_drag_close_to_the_edge_collapses_the_left_part() {
+        let min = [160.0, 240.0];
+        assert_eq!(snap(300.0, min, 1000.0), Some(300.0));
+        assert_eq!(snap(80.0, min, 1000.0), Some(160.0));
+        assert_eq!(snap(79.0, min, 1000.0), None);
+        assert_eq!(snap(-20.0, min, 1000.0), None);
     }
 
     #[test]

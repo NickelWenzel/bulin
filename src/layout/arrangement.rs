@@ -17,6 +17,9 @@ pub struct Arrangement {
     home: usize,
     /// Which pane the user turned to last, counted in the same way.
     focused: usize,
+    /// Arrangements stored by older versions lack it.
+    #[serde(default)]
+    is_sidebar_collapsed: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -57,6 +60,10 @@ impl Tab {
 }
 
 impl Arrangement {
+    pub fn is_sidebar_collapsed(&self) -> bool {
+        self.is_sidebar_collapsed
+    }
+
     /// The tabs of all panes.
     pub fn tabs(&self) -> Vec<&Tab> {
         let mut found = Vec::new();
@@ -80,6 +87,7 @@ impl State {
             panes: self.store(self.panes.layout(), &name),
             home: index(self.home).unwrap_or_default(),
             focused: index(self.focused).unwrap_or_default(),
+            is_sidebar_collapsed: self.is_sidebar_collapsed,
         }
     }
 
@@ -109,7 +117,7 @@ impl State {
     }
 
     /// Arranges the panes as `arrangement` says. A document `find` doesn't find is left out, and so
-    /// is a pane without tabs.
+    /// is a pane without tabs. The sidebar stays as it is, since it shows before the documents do.
     pub fn arrange(
         &mut self,
         arrangement: &Arrangement,
