@@ -360,6 +360,15 @@ pub fn is_skipped(path: &Path) -> bool {
         .any(|segment| SKIP.contains(&segment))
 }
 
+/// Whether the search for files finds `path`: the user's files and, though storage neither reads nor
+/// watches them, bulin's own, which the explorer shows too.
+pub fn is_searched(path: &Path) -> bool {
+    match path.as_str().strip_prefix(".bulin/") {
+        Some(_) => !path.as_str().starts_with(&format!("{TMP}/")),
+        None => !is_skipped(path),
+    }
+}
+
 /// Whether `path` is a `.wesl` or `.wgsl` file.
 pub fn is_shader(path: &Path) -> bool {
     matches!(path.extension(), Some("wesl" | "wgsl"))
@@ -762,6 +771,11 @@ mod tests {
         assert!(is_skipped(&path(".git")));
         assert!(is_skipped(&path("a/node_modules/b.wesl")));
         assert!(!is_skipped(&path("targets/a.wesl")));
+
+        assert!(is_searched(&path("a/b.wesl")));
+        assert!(is_searched(&path(".bulin/bulin/package.wesl")));
+        assert!(!is_searched(&path(".bulin/tmp/1.tmp")));
+        assert!(!is_searched(&path("target/a.wesl")));
         assert!(reads_text(&path("a/wesl.toml")));
         assert!(reads_text(&path("a.wgsl")));
         assert!(!reads_text(&path("a.toml")));

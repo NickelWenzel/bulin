@@ -4100,6 +4100,7 @@ fn the_files_used_last_come_first() {
         find_and_pick(&mut driver, file);
     }
     let listed = [
+        ".bulin/settings.json",
         "wesl.toml",
         "sub/a.wesl",
         "lib.wesl",
@@ -4113,7 +4114,8 @@ fn the_files_used_last_come_first() {
             "main.wesl",
             "lib.wesl",
             "sub/a.wesl",
-            "wesl.toml"
+            "wesl.toml",
+            ".bulin/settings.json"
         ]
     );
 

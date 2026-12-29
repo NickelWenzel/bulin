@@ -231,13 +231,15 @@ pub async fn scan_dir(handle: Handle, dir: Option<Path>) -> Result<Vec<Entry>, E
     Ok(entries)
 }
 
-/// Every file of the folder at `handle` outside the skipped directories, sorted.
+/// Every file of the folder at `handle` that the search for files finds, sorted.
 pub async fn files(handle: Handle) -> Result<Vec<Path>, Error> {
     let files = tokio::task::spawn_blocking(move || {
-        let mut files: Vec<_> = walk(&handle.root)
-            .1
-            .into_iter()
-            .filter_map(|file| relative(&handle.root, &file))
+        // Walking the folder leaves out bulin's own directory.
+        let mut files: Vec<_> = [handle.root.clone(), handle.root.join(".bulin")]
+            .iter()
+            .flat_map(|dir| walk(dir).1)
+            .filter_map(|file| inside(&handle.root, &file))
+            .filter(folder::is_searched)
             .collect();
         files.sort();
         files
@@ -620,15 +622,19 @@ fn walk(dir: &std::path::Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
 /// `file` as a path of the folder at `root`, unless it is outside it, the root itself, skipped or
 /// not a valid path.
 fn relative(root: &std::path::Path, file: &std::path::Path) -> Option<Path> {
+    inside(root, file).filter(|path| !folder::is_skipped(path))
+}
+
+/// `file` as a path of the folder at `root`, unless it is outside it, the root itself or not a
+/// valid path.
+fn inside(root: &std::path::Path, file: &std::path::Path) -> Option<Path> {
     let segments = file
         .strip_prefix(root)
         .ok()?
         .components()
         .map(|component| component.as_os_str().to_str())
         .collect::<Option<Vec<_>>>()?;
-    Path::new(&segments.join("/"))
-        .ok()
-        .filter(|path| !folder::is_skipped(path))
+    Path::new(&segments.join("/")).ok()
 }
 
 /// The storage error behind `error`.
@@ -717,15 +723,23 @@ mod tests {
     }
 
     #[test]
-    fn it_lists_every_file_outside_the_skipped_directories() {
+    fn it_lists_every_file_the_search_finds() {
         let (dir, handle) = folder(&[
             ("b.txt", ""),
             ("sub/deep/a.wesl", ""),
             (".git/config", ""),
-            (".bulin/settings.json", ""),
+            (".bulin/bulin/package.wesl", ""),
+            (".bulin/tmp/1.tmp", ""),
         ]);
         let listed = runtime().block_on(files(handle)).unwrap();
-        assert_eq!(listed, [path("b.txt"), path("sub/deep/a.wesl")]);
+        assert_eq!(
+            listed,
+            [
+                path(".bulin/bulin/package.wesl"),
+                path("b.txt"),
+                path("sub/deep/a.wesl")
+            ]
+        );
         drop(dir);
     }
 
