@@ -44,6 +44,8 @@ pub enum Theme {
 pub struct Editor {
     pub inlay_hints: bool,
     pub render_whitespace: bool,
+    /// Whether a map of the document shows next to the scrollbar.
+    pub minimap: bool,
     /// The text size in logical pixels, within [`Editor::FONT_SIZES`].
     pub font_size: f32,
     /// Whether the find-and-replace bar is available.
@@ -96,6 +98,7 @@ impl Default for Editor {
         Self {
             inlay_hints: true,
             render_whitespace: false,
+            minimap: true,
             font_size: 14.0,
             find: true,
         }

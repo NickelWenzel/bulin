@@ -32,6 +32,7 @@ pub enum Message {
     Theme(core::settings::Theme),
     ToggleInlayHints(bool),
     ToggleWhitespace(bool),
+    ToggleMinimap(bool),
     ToggleFind(bool),
     FontSize(f32),
     FontSizeReleased,
@@ -81,6 +82,10 @@ impl State {
             }
             Message::ToggleInlayHints(on) => {
                 settings.editor.inlay_hints = on;
+                Action::instruction(Instruction::Changed)
+            }
+            Message::ToggleMinimap(on) => {
+                settings.editor.minimap = on;
                 Action::instruction(Instruction::Changed)
             }
             Message::ToggleWhitespace(on) => {
@@ -211,6 +216,7 @@ impl State {
                 "Render whitespace",
                 Message::ToggleWhitespace
             ),
+            toggle(editor.minimap, "Minimap", Message::ToggleMinimap),
             toggle(editor.find, "Find and replace", Message::ToggleFind),
             font_size,
             rule::horizontal(1).style(rule::weak),

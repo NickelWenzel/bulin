@@ -20,6 +20,7 @@ pub enum Command {
     OpenRecent,
     ToggleInlayHints,
     ToggleWhitespace,
+    ToggleMinimap,
     CloseTab,
     NextTab,
     PreviousTab,
@@ -107,7 +108,7 @@ pub const SHADOWED: [&str; 36] = [
 ];
 
 impl Command {
-    pub const ALL: [Command; 54] = [
+    pub const ALL: [Command; 55] = [
         Command::NewFile,
         Command::OpenFile,
         Command::SaveFileAs,
@@ -120,6 +121,7 @@ impl Command {
         Command::OpenRecent,
         Command::ToggleInlayHints,
         Command::ToggleWhitespace,
+        Command::ToggleMinimap,
         Command::CloseTab,
         Command::NextTab,
         Command::PreviousTab,
@@ -188,6 +190,7 @@ impl Command {
             Self::GoToFile => "Go to File",
             Self::ToggleInlayHints => "Toggle Inlay Hints",
             Self::ToggleWhitespace => "Toggle Whitespace",
+            Self::ToggleMinimap => "Toggle Minimap",
             Self::CloseTab => "Close Tab",
             Self::NextTab => "Next Tab",
             Self::PreviousTab => "Previous Tab",
@@ -278,7 +281,7 @@ impl Command {
 
             Self::ShowPreview => &["ctrl+alt+p"],
             Self::ShowUniforms => &["ctrl+alt+u"],
-            Self::AddUniform => &[],
+            Self::AddUniform | Self::ToggleMinimap => &[],
             Self::Undo => &["ctrl+z"],
             Self::Redo => &["ctrl+y", "ctrl+shift+z"],
             Self::ToggleComment => &["ctrl+/"],
@@ -325,6 +328,7 @@ impl Command {
                 | Self::GoToFile
                 | Self::ToggleInlayHints
                 | Self::ToggleWhitespace
+                | Self::ToggleMinimap
                 | Self::CloseTab
                 | Self::NextTab
                 | Self::PreviousTab

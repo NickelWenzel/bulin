@@ -2696,6 +2696,7 @@ fn the_menus_offer_every_action_of_a_project_and_of_a_folder() {
         "MoveTabLeft",
         "ToggleInlayHints",
         "ToggleWhitespace",
+        "ToggleMinimap",
         "Settings",
     ];
     let mut driver = Driver::new();
@@ -2744,6 +2745,24 @@ fn a_toggle_in_the_menu_changes_and_saves_the_setting() {
     driver.update(Message::Menu(menu::Message::ToggleWhitespace));
 
     assert_eq!(driver.app.settings.editor.render_whitespace, !shown);
+    assert!(driver.app.settings_writer.is_saving());
+}
+
+#[test]
+fn the_minimap_is_there_until_turned_off() {
+    let mut driver = Driver::new();
+    assert!(driver.app.settings.editor.minimap);
+
+    driver.update(Message::Menu(menu::Message::ToggleMinimap));
+    assert!(!driver.app.settings.editor.minimap);
+
+    type_keys(&mut driver, "f1");
+    find_and_pick(&mut driver, ">toggle minimap");
+    assert!(driver.app.settings.editor.minimap);
+
+    driver.update(Message::Menu(menu::Message::Settings));
+    driver.update(Message::Settings(settings::Message::ToggleMinimap(false)));
+    assert!(!driver.app.settings.editor.minimap);
     assert!(driver.app.settings_writer.is_saving());
 }
 

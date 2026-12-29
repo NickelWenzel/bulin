@@ -2777,7 +2777,7 @@ dependencies = [
 [[package]]
 name = "matcha-core"
 version = "0.4.0"
-source = "git+https://github.com/NickelWenzel/matcha.git?rev=34e3858928d6b5c1aec0946d61bfb36780dc1467#34e3858928d6b5c1aec0946d61bfb36780dc1467"
+source = "git+https://github.com/NickelWenzel/matcha.git?rev=94cc61e5e06d1ac84144aa6c964807d2abf4cfcf#94cc61e5e06d1ac84144aa6c964807d2abf4cfcf"
 dependencies = [
  "memchr",
  "regex",
@@ -2790,7 +2790,7 @@ dependencies = [
 [[package]]
 name = "matcha-iced"
 version = "0.4.0"
-source = "git+https://github.com/NickelWenzel/matcha.git?rev=34e3858928d6b5c1aec0946d61bfb36780dc1467#34e3858928d6b5c1aec0946d61bfb36780dc1467"
+source = "git+https://github.com/NickelWenzel/matcha.git?rev=94cc61e5e06d1ac84144aa6c964807d2abf4cfcf#94cc61e5e06d1ac84144aa6c964807d2abf4cfcf"
 dependencies = [
  "iced",
  "matcha-core",
@@ -2800,7 +2800,7 @@ dependencies = [
 [[package]]
 name = "matcha-lsp"
 version = "0.4.0"
-source = "git+https://github.com/NickelWenzel/matcha.git?rev=34e3858928d6b5c1aec0946d61bfb36780dc1467#34e3858928d6b5c1aec0946d61bfb36780dc1467"
+source = "git+https://github.com/NickelWenzel/matcha.git?rev=94cc61e5e06d1ac84144aa6c964807d2abf4cfcf#94cc61e5e06d1ac84144aa6c964807d2abf4cfcf"
 dependencies = [
  "crossbeam-channel",
  "futures-channel",
