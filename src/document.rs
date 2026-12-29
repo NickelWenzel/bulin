@@ -201,6 +201,24 @@ impl State {
         self.dispatch(Event::Editor(matcha_iced::Action::Redo), now, analyzer)
     }
 
+    /// Comments out the lines the selections touch, unless the document is read-only.
+    pub fn comment(
+        &mut self,
+        now: Instant,
+        analyzer: &mut Analyzer,
+    ) -> Action<Instruction, Message> {
+        self.dispatch(Event::Editor(matcha_iced::Action::Comment), now, analyzer)
+    }
+
+    /// Removes one comment from each line the selections touch, unless the document is read-only.
+    pub fn uncomment(
+        &mut self,
+        now: Instant,
+        analyzer: &mut Analyzer,
+    ) -> Action<Instruction, Message> {
+        self.dispatch(Event::Editor(matcha_iced::Action::Uncomment), now, analyzer)
+    }
+
     /// Opens the find bar, which takes focus, unless the settings turn it off.
     pub fn find(&mut self, now: Instant, analyzer: &mut Analyzer) -> Action<Instruction, Message> {
         self.dispatch(Event::OpenFind, now, analyzer)
@@ -623,6 +641,8 @@ fn edits(event: &Event) -> bool {
             | Action::Tab
             | Action::Outdent
             | Action::ToggleComment
+            | Action::Comment
+            | Action::Uncomment
             | Action::DeleteLine
             | Action::InsertLine { .. }
             | Action::Cut

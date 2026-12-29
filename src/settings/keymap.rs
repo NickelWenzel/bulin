@@ -179,6 +179,12 @@ pub fn overrides(keybindings: &settings::Keybindings) -> Vec<(keymap::Chord, Opt
                 unbound.extend(chords.iter().map(settings::Chord::first).cloned());
                 continue;
             }
+            // The editor has these on Ctrl+K itself, which bulin's own commands share.
+            settings::Command::AddComment | settings::Command::RemoveComment => {
+                let chords = chords.into_iter().chain(command.defaults());
+                unbound.extend(chords.map(|chord| chord.first().clone()));
+                continue;
+            }
             settings::Command::Undo => Action::Undo,
             settings::Command::Redo => Action::Redo,
             settings::Command::ToggleComment => Action::ToggleComment,
@@ -315,6 +321,25 @@ mod tests {
                 "{chord:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_editor_never_runs_its_own_comment_chords() {
+        let mut keybindings = Keybindings::default();
+        for command in [
+            Command::AddComment,
+            Command::RemoveComment,
+            Command::OpenFolder,
+            Command::CloseFolder,
+        ] {
+            keybindings.unbind(command);
+        }
+
+        let overrides = overrides(&keybindings);
+
+        let found = find(&overrides, &ctrl("k"));
+        assert!(!found.is_empty());
+        assert!(found.iter().all(|(_, action)| action.is_none()));
     }
 
     #[test]

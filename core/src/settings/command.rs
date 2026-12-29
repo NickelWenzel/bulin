@@ -48,6 +48,8 @@ pub enum Command {
     Undo,
     Redo,
     ToggleComment,
+    AddComment,
+    RemoveComment,
     DeleteLine,
     AddNextOccurrence,
     SelectAllOccurrences,
@@ -99,7 +101,7 @@ pub const SHADOWED: [&str; 36] = [
 ];
 
 impl Command {
-    pub const ALL: [Command; 46] = [
+    pub const ALL: [Command; 48] = [
         Command::NewFile,
         Command::OpenFile,
         Command::SaveFileAs,
@@ -139,6 +141,8 @@ impl Command {
         Command::Undo,
         Command::Redo,
         Command::ToggleComment,
+        Command::AddComment,
+        Command::RemoveComment,
         Command::DeleteLine,
         Command::AddNextOccurrence,
         Command::SelectAllOccurrences,
@@ -191,6 +195,8 @@ impl Command {
             Self::Undo => "Undo",
             Self::Redo => "Redo",
             Self::ToggleComment => "Toggle Line Comment",
+            Self::AddComment => "Add Line Comment",
+            Self::RemoveComment => "Remove Line Comment",
             Self::DeleteLine => "Delete Line",
             Self::AddNextOccurrence => "Add Next Occurrence",
             Self::SelectAllOccurrences => "Select All Occurrences",
@@ -254,6 +260,8 @@ impl Command {
             Self::Undo => &["ctrl+z"],
             Self::Redo => &["ctrl+y", "ctrl+shift+z"],
             Self::ToggleComment => &["ctrl+/"],
+            Self::AddComment => &["ctrl+k ctrl+c"],
+            Self::RemoveComment => &["ctrl+k ctrl+u"],
             Self::DeleteLine => &["ctrl+shift+k"],
             Self::AddNextOccurrence => &["ctrl+d"],
             Self::SelectAllOccurrences => &["ctrl+shift+l"],
@@ -268,7 +276,7 @@ impl Command {
             .collect()
     }
 
-    /// Whether the editor carries the command out, rather than bulin.
+    /// Whether the editor recognizes the command's chord, rather than bulin.
     pub fn is_editor(self) -> bool {
         !matches!(
             self,
@@ -299,6 +307,8 @@ impl Command {
                 | Self::GoForward
                 | Self::ShowPreview
                 | Self::ShowUniforms
+                | Self::AddComment
+                | Self::RemoveComment
         ) && self.pane().is_none()
     }
 
