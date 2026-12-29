@@ -666,6 +666,32 @@ impl Application {
                     Some(core::settings::Command::ShowUniforms) => {
                         return self.layout.show(layout::Tab::Uniforms).map(Message::Layout);
                     }
+                    Some(
+                        command @ (core::settings::Command::AddComment
+                        | core::settings::Command::RemoveComment),
+                    ) => {
+                        // The user may be in the explorer, or have another tab over the document.
+                        let is_in_explorer = match &self.mode {
+                            Mode::Folder(state) => state.is_explorer_focused(),
+                            Mode::Project(_) => false,
+                        };
+                        let is_shown = self
+                            .documents
+                            .active()
+                            .is_some_and(|(id, _)| self.layout.is_shown(layout::Tab::Document(id)));
+                        if is_in_explorer || !is_shown {
+                            return Task::none();
+                        }
+                        let action = self.documents.with_active(|document| {
+                            if command == core::settings::Command::AddComment {
+                                document.comment(now, &mut self.analyzer)
+                            } else {
+                                document.uncomment(now, &mut self.analyzer)
+                            }
+                        });
+                        let task = self.document_updated(action);
+                        return Task::batch([self.focus_document(), task]);
+                    }
                     Some(core::settings::Command::PreviewTab) => {
                         self.is_previewing_tab = true;
                         return if is_second {

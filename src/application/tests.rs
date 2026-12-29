@@ -3577,6 +3577,32 @@ fn two_chords_in_a_row_are_one_shortcut() {
 }
 
 #[test]
+fn lines_are_commented_and_uncommented_by_keys() {
+    let mut driver = Driver::new();
+    let text = |driver: &Driver| driver.app.documents.active().unwrap().1.content();
+    let before = text(&driver);
+
+    type_keys(&mut driver, "ctrl+k ctrl+c ctrl+k ctrl+c");
+    assert_eq!(text(&driver), format!("// // {before}"));
+
+    type_keys(&mut driver, "ctrl+k ctrl+u ctrl+k ctrl+u ctrl+k ctrl+u");
+    assert_eq!(text(&driver), before);
+}
+
+#[test]
+fn comment_keys_leave_a_document_the_user_is_not_in_alone() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    let text = |driver: &Driver| driver.app.documents.active().unwrap().1.content();
+    let before = text(&driver);
+
+    type_keys(&mut driver, "ctrl+e ctrl+k ctrl+c");
+
+    assert_eq!(text(&driver), before);
+}
+
+#[test]
 fn a_menu_opened_by_keys_ignores_the_resting_mouse() {
     let mut driver = Driver::new();
     let entered = || Message::Menu(menu::Message::Entered(menu::Title::View, 0));
