@@ -146,6 +146,7 @@ pub fn action(command: settings::Command) -> Option<Action> {
         | settings::Command::ToggleExplorer
         | settings::Command::ToggleInlayHints
         | settings::Command::ToggleWhitespace
+        | settings::Command::ToggleMinimap
         | settings::Command::CloseTab
         | settings::Command::NextTab
         | settings::Command::PreviousTab

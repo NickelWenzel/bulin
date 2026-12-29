@@ -308,6 +308,10 @@ impl Application {
                             !self.settings.editor.render_whitespace;
                         self.settings_changed(now)
                     }
+                    menu::Message::ToggleMinimap => {
+                        self.settings.editor.minimap = !self.settings.editor.minimap;
+                        self.settings_changed(now)
+                    }
                     menu::Message::CloseTab => {
                         let action = self.layout.close_shown();
                         self.arranged(action)
@@ -845,6 +849,9 @@ impl Application {
             }
             core::settings::Command::ToggleWhitespace => {
                 self.settings.editor.render_whitespace = !self.settings.editor.render_whitespace;
+            }
+            core::settings::Command::ToggleMinimap => {
+                self.settings.editor.minimap = !self.settings.editor.minimap;
             }
             core::settings::Command::ShowActions | core::settings::Command::GoToFile
                 if matches!(self.modal, Some(Modal::Palette(_))) || !self.is_covered() =>

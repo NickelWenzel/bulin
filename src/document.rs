@@ -63,6 +63,7 @@ fn wgsl_editor(source: &str, settings: &core::Settings) -> CodeEditor {
         .line_comment(Some("//"))
         .inlay_hints(settings.editor.inlay_hints)
         .show_whitespace(settings.editor.render_whitespace)
+        .minimap(settings.editor.minimap)
         .text_size(settings.editor.font_size)
         .find(settings.editor.find)
         .keymap(bindings(&settings.keybindings))
@@ -298,6 +299,7 @@ impl State {
         self.editor.set_inlay_hints(settings.editor.inlay_hints);
         self.editor
             .set_show_whitespace(settings.editor.render_whitespace);
+        self.editor.set_minimap(settings.editor.minimap);
         self.editor.set_keymap(bindings(&settings.keybindings));
         // The text size and find have no setters; their builders only assign a field.
         self.editor = std::mem::replace(&mut self.editor, CodeEditor::new(""))
@@ -723,6 +725,8 @@ fn edits(event: &Event) -> bool {
             | Action::ColumnSelect(_)
             | Action::ColumnDrag { .. }
             | Action::ViewportChanged(_)
+            | Action::MinimapResized(_)
+            | Action::MinimapRowsChanged(_)
             | Action::PopupUp
             | Action::PopupDown
             | Action::PopupDismiss

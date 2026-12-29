@@ -67,6 +67,7 @@ pub enum Message {
     GoToFile,
     ToggleInlayHints,
     ToggleWhitespace,
+    ToggleMinimap,
     /// Show the project's shader, whose tab may be closed.
     ShowMain,
     /// Make the document the user works on the main shader.
@@ -785,7 +786,7 @@ pub fn entries(
                 },
             ],
             vec![
-                command("&Next Tab", Command::NextTab, Message::NextTab),
+                command("Ne&xt Tab", Command::NextTab, Message::NextTab),
                 command("P&revious Tab", Command::PreviousTab, Message::PreviousTab),
                 command(
                     "Move &Tab to Next Pane",
@@ -814,6 +815,10 @@ pub fn entries(
                         Command::ToggleWhitespace,
                         Message::ToggleWhitespace,
                     )
+                },
+                Entry {
+                    checked: settings.editor.minimap,
+                    ..command("Mi&nimap", Command::ToggleMinimap, Message::ToggleMinimap)
                 },
             ],
             vec![command(
