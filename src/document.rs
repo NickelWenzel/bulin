@@ -59,7 +59,6 @@ fn wgsl_editor(source: &str, settings: &core::Settings) -> CodeEditor {
     CodeEditor::new(source)
         .language(wesl)
         .line_comment(Some("//"))
-        .rename(true)
         .inlay_hints(settings.editor.inlay_hints)
         .show_whitespace(settings.editor.render_whitespace)
         .text_size(settings.editor.font_size)

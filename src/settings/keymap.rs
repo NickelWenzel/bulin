@@ -189,7 +189,6 @@ pub fn overrides(keybindings: &settings::Keybindings) -> Vec<(keymap::Chord, Opt
             settings::Command::TriggerCompletion => Action::TriggerCompletion,
             settings::Command::Format => Action::Format,
             settings::Command::GotoDefinition => Action::GotoDefinition,
-            settings::Command::Rename => Action::Rename,
         };
 
         unbound.extend(

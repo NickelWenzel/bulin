@@ -55,7 +55,6 @@ pub enum Command {
     TriggerCompletion,
     Format,
     GotoDefinition,
-    Rename,
 }
 
 /// The editor's built-in chords for actions outside [`Command`] and those that open bulin's menus,
@@ -100,7 +99,7 @@ pub const SHADOWED: [&str; 36] = [
 ];
 
 impl Command {
-    pub const ALL: [Command; 47] = [
+    pub const ALL: [Command; 46] = [
         Command::NewFile,
         Command::OpenFile,
         Command::SaveFileAs,
@@ -147,7 +146,6 @@ impl Command {
         Command::TriggerCompletion,
         Command::Format,
         Command::GotoDefinition,
-        Command::Rename,
     ];
 
     /// The name shown to the user.
@@ -200,7 +198,6 @@ impl Command {
             Self::TriggerCompletion => "Trigger Completion",
             Self::Format => "Format Document",
             Self::GotoDefinition => "Go to Definition",
-            Self::Rename => "Rename Symbol",
         }
     }
 
@@ -264,7 +261,6 @@ impl Command {
             Self::TriggerCompletion => &["ctrl+space"],
             Self::Format => &["shift+alt+f"],
             Self::GotoDefinition => &["f12"],
-            Self::Rename => &["f2"],
         };
         chords
             .iter()

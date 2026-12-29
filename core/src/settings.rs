@@ -363,7 +363,7 @@ mod tests {
         settings.editor.render_whitespace = true;
         settings
             .keybindings
-            .set(Command::Rename, chord("ctrl+plus"));
+            .set(Command::GotoDefinition, chord("ctrl+plus"));
         settings.keybindings.unbind(Command::Undo);
 
         assert_eq!(
@@ -397,7 +397,7 @@ mod tests {
                 "redo": null,
                 "explode": "ctrl+x",
                 "format": "ctrl+wat",
-                "rename": 5
+                "gotoDefinition": 5
             }}"#,
         )
         .unwrap();
