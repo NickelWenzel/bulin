@@ -5,7 +5,7 @@ use iced::time::Instant;
 
 use super::{Application, Message, Modal, Mode};
 use crate::control::icon;
-use crate::core::folder::{Kind, Path};
+use crate::core::folder::{Kind, Path, is_skipped};
 use crate::core::settings::Command;
 use crate::palette::{self, Entry, Pick, Search};
 use crate::{core, document, folder, layout, menu, settings};
@@ -121,7 +121,7 @@ impl Application {
     }
 
     /// The open documents, the one used last before the current one first, and then the folder's
-    /// `files`.
+    /// `files`, bulin's own last.
     pub(super) fn files(&self, mut files: Vec<Path>) -> Vec<Entry> {
         let mut open: Vec<_> = self.documents.tabs().iter().rev().copied().collect();
         // Picking the first one goes back to where the user was before.
@@ -133,7 +133,7 @@ impl Application {
             .filter_map(|id| Some((id, self.documents.get(id)?)))
             .collect();
         files.retain(|file| !open.iter().any(|(_, document)| document.is_at(file)));
-        files.sort();
+        files.sort_by_cached_key(|file| (is_skipped(file), file.clone()));
 
         let place = |path: &Path| path.parent().map_or(String::new(), |dir| dir.to_string());
         let open = open.iter().map(|(id, document)| {

@@ -728,7 +728,7 @@ pub async fn scan_dir(handle: Handle, dir: Option<Path>) -> Result<Vec<Entry>, E
     ))
 }
 
-/// Every file of the folder at `handle` outside the skipped directories, sorted.
+/// Every file of the folder at `handle` that the search for files finds, sorted.
 pub async fn files(handle: Handle) -> Result<Vec<Path>, Error> {
     let range = range(handle.id, None)?;
     let database = open().await?;
@@ -747,7 +747,7 @@ pub async fn files(handle: Handle) -> Result<Vec<Path>, Error> {
     let mut files: Vec<_> = keys
         .into_iter()
         .filter_map(|key| Path::new(&path_of(key)?).ok())
-        .filter(|path| !folder::is_skipped(path))
+        .filter(folder::is_searched)
         .collect();
     files.sort();
     Ok(files)
