@@ -216,6 +216,11 @@ impl State {
         self.dispatch(Event::OpenReplace, now, analyzer)
     }
 
+    /// Colors the code for a dark or a light window.
+    pub fn set_dark(&mut self, is_dark: bool) {
+        self.editor.set_theme(theme::syntax(is_dark));
+    }
+
     /// Makes the editor follow `settings`, keeping its document.
     pub fn apply(&mut self, settings: &core::Settings, now: Instant) -> Task<Message> {
         // Turning find off leaves an open bar drawn, but closing it works either way.

@@ -9,7 +9,7 @@ pub use writer::Writer;
 
 use iced::keyboard::{self, key};
 use iced::widget::{
-    button, checkbox, column, container, row, rule, scrollable, slider, space, text,
+    button, checkbox, column, container, radio, row, rule, scrollable, slider, space, text,
 };
 use iced::{Center, Element, Event, Fill, Subscription, event};
 
@@ -29,6 +29,7 @@ pub struct State {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    Theme(core::settings::Theme),
     ToggleInlayHints(bool),
     ToggleWhitespace(bool),
     ToggleFind(bool),
@@ -74,6 +75,10 @@ impl State {
         settings: &mut core::Settings,
     ) -> Action<Instruction, Message> {
         match message {
+            Message::Theme(theme) => {
+                settings.theme = theme;
+                Action::instruction(Instruction::Changed)
+            }
             Message::ToggleInlayHints(on) => {
                 settings.editor.inlay_hints = on;
                 Action::instruction(Instruction::Changed)
@@ -169,7 +174,32 @@ impl State {
                 .text_size(theme::BODY)
                 .on_toggle(message)
         };
+        let followed = if cfg!(target_arch = "wasm32") {
+            "Browser"
+        } else {
+            "System"
+        };
+        let themes = row![text("Theme").width(100)]
+            .extend(
+                [
+                    (followed, core::settings::Theme::System),
+                    ("Light", core::settings::Theme::Light),
+                    ("Dark", core::settings::Theme::Dark),
+                ]
+                .map(|(label, theme)| {
+                    radio(label, theme, Some(settings.theme), Message::Theme)
+                        .text_size(theme::BODY)
+                        .size(16)
+                        .spacing(8)
+                        .into()
+                }),
+            )
+            .spacing(16)
+            .align_y(Center);
         let body = column![
+            section("Appearance"),
+            themes,
+            rule::horizontal(1).style(rule::weak),
             section("Editor"),
             toggle(
                 editor.inlay_hints,

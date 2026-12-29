@@ -592,6 +592,7 @@ dependencies = [
  "js-sys",
  "matcha-core",
  "matcha-iced",
+ "mundy",
  "notify-debouncer-full",
  "num-traits",
  "once_cell",

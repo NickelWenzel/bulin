@@ -31,6 +31,8 @@ impl Id {
 #[derive(Default)]
 pub struct State {
     open: BTreeMap<Id, document::State>,
+    /// Whether the window is dark, which the colors of the code go with.
+    is_dark: bool,
     /// The documents that have a tab, the one the user works on last and the others in the order
     /// they were last used.
     recent: Vec<Id>,
@@ -89,6 +91,7 @@ impl State {
         }
 
         let mut document = document::State::open(location, text, analyzer, settings);
+        document.set_dark(self.is_dark);
         if matches!(document.location(), Location::Untitled) {
             let names: Vec<_> = self.iter().map(document::State::label).collect();
             let number = (1..)
@@ -511,6 +514,17 @@ impl State {
         self.failure = None;
         self.with_active(|document| Action::task(document.save_as()))
             .task
+    }
+
+    /// Colors the code of every editor for a dark or a light window.
+    pub fn set_dark(&mut self, is_dark: bool) {
+        if self.is_dark == is_dark {
+            return;
+        }
+        self.is_dark = is_dark;
+        for document in self.open.values_mut() {
+            document.set_dark(is_dark);
+        }
     }
 
     /// Makes every editor follow `settings`, keeping its text.

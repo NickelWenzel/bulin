@@ -3,8 +3,7 @@
 use iced::advanced::widget::{Operation, Tree};
 use iced::advanced::{Layout, Shell, Widget, layout, overlay, renderer};
 use iced::{
-    Color, Element, Event, Length, Point, Rectangle, Shadow, Size, Theme, Vector, border, keyboard,
-    mouse,
+    Element, Event, Length, Point, Rectangle, Shadow, Size, Theme, Vector, border, keyboard, mouse,
 };
 
 use crate::theme;
@@ -308,7 +307,7 @@ where
                         .color(palette.background.strong.color)
                         .width(1),
                     shadow: Shadow {
-                        color: Color::BLACK.scale_alpha(0.4),
+                        color: theme::shadow(theme),
                         offset: Vector::new(0.0, 2.0),
                         blur_radius: 8.0,
                     },

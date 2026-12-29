@@ -1,4 +1,5 @@
-//! The settings file: the editor options and shortcuts bulin keeps for the user across projects.
+//! The settings file: the theme, editor options and shortcuts bulin keeps for the user across
+//! projects.
 
 pub mod chord;
 pub mod command;
@@ -19,9 +20,22 @@ const VERSION: u32 = 1;
 pub struct Settings {
     version: u32,
     #[serde(default)]
+    pub theme: Theme,
+    #[serde(default)]
     pub editor: Editor,
     #[serde(default)]
     pub keybindings: Keybindings,
+}
+
+/// Whether bulin is light or dark.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    /// Follow the system, or the browser on the web.
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
 /// How the shader editor looks and behaves, named like VS Code's options.
@@ -70,6 +84,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             version: VERSION,
+            theme: Theme::default(),
             editor: Editor::default(),
             keybindings: Keybindings::default(),
         }
@@ -236,6 +251,26 @@ mod tests {
 
     fn chord(text: &str) -> Chord {
         text.parse().unwrap()
+    }
+
+    #[test]
+    fn a_file_without_a_theme_follows_the_system() {
+        let settings = Settings::from_json(r#"{"version": 1}"#).unwrap();
+
+        assert_eq!(settings.theme, Theme::System);
+    }
+
+    #[test]
+    fn the_theme_survives_saving() {
+        let settings = Settings {
+            theme: Theme::Light,
+            ..Settings::default()
+        };
+
+        let json = settings.to_json();
+
+        assert!(json.contains(r#""theme": "light""#), "{json}");
+        assert_eq!(Settings::from_json(&json), Ok(settings));
     }
 
     #[test]
