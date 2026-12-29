@@ -344,7 +344,7 @@ impl Analyzer {
                 }
                 Update::Log(entry) => tracing::debug!("wgsl-analyzer: {}", entry.text()),
                 Update::Error(error) => tracing::warn!("wgsl-analyzer: {error}"),
-                // A rename reaches the open shaders only: edits for other files are dropped.
+                // Only a rename edits files that are not open, and wgsl-analyzer has none.
                 Update::FileEdits(_) | Update::Notification(_) | Update::Trace(_) => {}
             }
         }
