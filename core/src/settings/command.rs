@@ -58,6 +58,8 @@ pub enum Command {
     AddNextOccurrence,
     SelectAllOccurrences,
     JumpToBracket,
+    FindNext,
+    FindPrevious,
     TriggerCompletion,
     Format,
     GotoDefinition,
@@ -105,7 +107,7 @@ pub const SHADOWED: [&str; 36] = [
 ];
 
 impl Command {
-    pub const ALL: [Command; 52] = [
+    pub const ALL: [Command; 54] = [
         Command::NewFile,
         Command::OpenFile,
         Command::SaveFileAs,
@@ -155,6 +157,8 @@ impl Command {
         Command::AddNextOccurrence,
         Command::SelectAllOccurrences,
         Command::JumpToBracket,
+        Command::FindNext,
+        Command::FindPrevious,
         Command::TriggerCompletion,
         Command::Format,
         Command::GotoDefinition,
@@ -213,6 +217,8 @@ impl Command {
             Self::AddNextOccurrence => "Add Next Occurrence",
             Self::SelectAllOccurrences => "Select All Occurrences",
             Self::JumpToBracket => "Jump to Bracket",
+            Self::FindNext => "Find Next",
+            Self::FindPrevious => "Find Previous",
             Self::TriggerCompletion => "Trigger Completion",
             Self::Format => "Format Document",
             Self::GotoDefinition => "Go to Definition",
@@ -282,6 +288,8 @@ impl Command {
             Self::AddNextOccurrence => &["ctrl+d"],
             Self::SelectAllOccurrences => &["ctrl+shift+l"],
             Self::JumpToBracket => &["ctrl+shift+\\"],
+            Self::FindNext => &["f3"],
+            Self::FindPrevious => &["shift+f3"],
             Self::TriggerCompletion => &["ctrl+space"],
             Self::Format => &["shift+alt+f"],
             Self::GotoDefinition => &["f12"],
@@ -329,6 +337,8 @@ impl Command {
                 | Self::AddUniform
                 | Self::AddComment
                 | Self::RemoveComment
+                | Self::FindNext
+                | Self::FindPrevious
         ) && self.pane().is_none()
     }
 

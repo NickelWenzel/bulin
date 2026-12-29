@@ -168,7 +168,9 @@ pub fn action(command: settings::Command) -> Option<Action> {
         | settings::Command::ShowActions
         | settings::Command::GoToFile
         | settings::Command::AddComment
-        | settings::Command::RemoveComment => None,
+        | settings::Command::RemoveComment
+        | settings::Command::FindNext
+        | settings::Command::FindPrevious => None,
         settings::Command::Undo => Some(Action::Undo),
         settings::Command::Redo => Some(Action::Redo),
         settings::Command::ToggleComment => Some(Action::ToggleComment),

@@ -38,6 +38,8 @@ pub struct State {
     /// Whether edits and saves are refused, for the files bulin generates.
     read_only: bool,
     problems: Problems,
+    /// The text the find bar looked for last, which it forgets when it closes.
+    sought: Option<String>,
     /// Why the last save failed, until the next one starts.
     failure: Option<String>,
 }
@@ -149,6 +151,7 @@ impl State {
             dirty: false,
             read_only,
             problems: Problems::default(),
+            sought: None,
             failure: None,
         }
     }
@@ -232,6 +235,39 @@ impl State {
     /// Opens the find bar, which takes focus, unless the settings turn it off.
     pub fn find(&mut self, now: Instant, analyzer: &mut Analyzer) -> Action<Instruction, Message> {
         self.dispatch(Event::OpenFind, now, analyzer)
+    }
+
+    /// Selects the next match of the find bar, or the previous one without `is_forward`. A closed bar
+    /// opens for it with what it looked for last. Only when there is nothing to look for does it
+    /// take focus.
+    pub fn step(
+        &mut self,
+        is_forward: bool,
+        now: Instant,
+        analyzer: &mut Analyzer,
+    ) -> Action<Instruction, Message> {
+        if self.editor.document().find_query().is_none() {
+            let sought = self.sought.clone();
+            let opened = self.dispatch(Event::OpenFind, now, analyzer);
+            if let Some(sought) = sought {
+                let _ = self.dispatch(Event::FindQuery(sought), now, analyzer);
+            }
+            if self.editor.document().find_query().is_none() {
+                return opened;
+            }
+            // The bar expects the focus that it doesn't get.
+            let unfocused = Event::Focused {
+                field: matcha_iced::code_editor::Field::Find,
+                on: false,
+            };
+            let _ = self.dispatch(unfocused, now, analyzer);
+        }
+        let step = if is_forward {
+            Event::FindNext
+        } else {
+            Event::FindPrev
+        };
+        self.dispatch(step, now, analyzer)
     }
 
     /// Opens the find bar with its replace row, as [`State::find`] does.
@@ -596,6 +632,11 @@ impl State {
         }
         let action = Action::task(self.editor.update(event, now).map(Message::Editor));
         let definition = analyzer.sync(&mut self.editor);
+        if let Some(query) = self.editor.document().find_query()
+            && self.sought.as_ref() != Some(&query.text)
+        {
+            self.sought = Some(query.text.clone());
+        }
 
         if self.editor.take_dirty() {
             self.check_dirty();

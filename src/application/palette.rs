@@ -90,6 +90,9 @@ impl Application {
                 Command::FocusMenuBar | Command::AddUniform => true,
                 Command::FocusExplorer => is_folder,
                 Command::AddComment | Command::RemoveComment => has_document_in_front,
+                Command::FindNext | Command::FindPrevious => {
+                    has_document_in_front && self.settings.editor.find
+                }
                 Command::Undo | Command::Redo => false,
                 command => match command.pane() {
                     Some(number) => self.layout.has_pane(number),

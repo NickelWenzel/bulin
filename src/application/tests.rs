@@ -3445,6 +3445,7 @@ fn type_keys(driver: &mut Driver, chords: &str) {
             "escape" => Key::Named(key::Named::Escape),
             "f9" => Key::Named(key::Named::F9),
             "f1" => Key::Named(key::Named::F1),
+            "f3" => Key::Named(key::Named::F3),
             "f10" => Key::Named(key::Named::F10),
             letter => Key::Character(letter.into()),
         };
@@ -4125,6 +4126,38 @@ fn the_find_bar_leaves_the_keys_to_a_panel_over_it() {
     for named in [key::Named::Tab, key::Named::Escape] {
         assert!(!reaches_the_editor(&driver, named));
     }
+}
+
+#[test]
+fn f3_goes_through_what_the_find_bar_found() {
+    use matcha_iced::Event;
+
+    let mut driver = Driver::new();
+    driver.type_text("zq1 zq2 zq3 ");
+    for event in [
+        Event::OpenFind,
+        Event::ToggleRegex,
+        Event::FindQuery("zq.".to_owned()),
+    ] {
+        driver.edit(document::Message::Editor(event));
+    }
+    let press = |driver: &mut Driver, keys: &str| {
+        type_keys(driver, keys);
+        driver.document().selected()
+    };
+
+    // The caret is behind the last match.
+    assert_eq!(press(&mut driver, "f3"), "zq1");
+    assert_eq!(press(&mut driver, "f3"), "zq2");
+    assert_eq!(press(&mut driver, "shift+f3"), "zq1");
+
+    // A closed find bar opens again with the same text.
+    driver.edit(document::Message::Editor(Event::CloseFind));
+    assert_eq!(press(&mut driver, "f3"), "zq2");
+    driver.edit(document::Message::Editor(Event::CloseFind));
+    type_keys(&mut driver, "f1");
+    find_and_pick(&mut driver, ">find next");
+    assert_eq!(driver.document().selected(), "zq3");
 }
 
 #[test]

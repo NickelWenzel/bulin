@@ -900,6 +900,25 @@ impl Application {
                 let task = self.document_updated(action);
                 return Task::batch([self.focus_document(), task]);
             }
+            core::settings::Command::FindNext | core::settings::Command::FindPrevious => {
+                let is_shown = self
+                    .documents
+                    .active()
+                    .is_some_and(|(id, _)| self.layout.is_shown(layout::Tab::Document(id)));
+                if !is_shown {
+                    return Task::none();
+                }
+                let is_forward = command == core::settings::Command::FindNext;
+                let action = self
+                    .documents
+                    .with_active(|document| document.step(is_forward, now, &mut self.analyzer));
+                let task = self.document_updated(action);
+                return if was_unfocused {
+                    self.focus_document().chain(task)
+                } else {
+                    task
+                };
+            }
             core::settings::Command::PreviewTab => {
                 self.is_previewing_tab = true;
                 return if was_unfocused {
