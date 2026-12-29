@@ -4129,6 +4129,24 @@ fn the_find_bar_leaves_the_keys_to_a_panel_over_it() {
 }
 
 #[test]
+fn the_actions_used_last_come_first() {
+    let mut driver = Driver::new();
+    let by_name = actions(&driver);
+    assert!(by_name.is_sorted());
+
+    for action in [">toggle whitespace", ">toggle inlay hints"] {
+        type_keys(&mut driver, "f1");
+        find_and_pick(&mut driver, action);
+    }
+
+    let used = ["Toggle Inlay Hints", "Toggle Whitespace"];
+    let offered = actions(&driver);
+    assert_eq!(offered[..2], used);
+    assert!(offered[2..].is_sorted());
+    assert_eq!(offered.len(), by_name.len());
+}
+
+#[test]
 fn f3_goes_through_what_the_find_bar_found() {
     use matcha_iced::Event;
 

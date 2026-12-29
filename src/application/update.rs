@@ -5,7 +5,7 @@ use iced::time::Instant;
 use super::transition::{Busy, Step};
 use super::*;
 use crate::action::Action;
-use crate::palette::{self, Search};
+use crate::palette::{self, Pick, Search};
 
 impl Application {
     pub fn update(&mut self, message: Message, now: Instant) -> Task<Message> {
@@ -528,9 +528,24 @@ impl Application {
                 let action = state.update(message);
                 let task = action.task.map(Message::Palette);
                 match action.instruction {
-                    Some(palette::Instruction::Pick(pick)) => {
+                    Some(palette::Instruction::Pick(entry)) => {
                         self.modal = None;
-                        Task::batch([task, self.pick(pick, now)])
+                        let remember = match entry.pick {
+                            Pick::Document(_) | Pick::File(_) => Task::none(),
+                            Pick::Command(_)
+                            | Pick::Menu(_)
+                            | Pick::Create(_)
+                            | Pick::ToggleTime
+                            | Pick::ResetTime
+                            | Pick::AddTime => {
+                                self.recent.change(recent::Change::Used(entry.label))
+                            }
+                        };
+                        Task::batch([
+                            task,
+                            remember.map(Message::Recent),
+                            self.pick(entry.pick, now),
+                        ])
                     }
                     None => task,
                 }

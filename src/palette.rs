@@ -113,7 +113,8 @@ pub enum Message {
 }
 
 pub enum Instruction {
-    Pick(Pick),
+    /// Do what this entry does.
+    Pick(Entry),
 }
 
 impl State {
@@ -197,7 +198,7 @@ impl State {
 
     fn pick(&self, index: usize) -> Action<Instruction, Message> {
         match self.entry(index) {
-            Some(entry) => Action::instruction(Instruction::Pick(entry.pick.clone())),
+            Some(entry) => Action::instruction(Instruction::Pick(entry.clone())),
             None => Action::none(),
         }
     }
@@ -267,9 +268,12 @@ impl State {
                 Some((matched.score, path.len(), found))
             })
             .collect();
-        // Without a text, they stay in the order they came in.
+        // Without a text, they stay in the order they came in, as do actions that match equally well.
         if !query.is_empty() {
-            found.sort_by_key(|(score, length, _)| (Reverse(*score), *length));
+            let is_file = self.searched() == Search::Files;
+            found.sort_by_key(|(score, length, _)| {
+                (Reverse(*score), if is_file { *length } else { 0 })
+            });
         }
         self.more = found.len().saturating_sub(MOST);
         self.found = found
@@ -440,6 +444,8 @@ mod tests {
         assert_eq!(found(&state), ["main.wesl", "box.wesl", "lib.wesl"]);
         typed(&mut state, "> file");
         assert_eq!(found(&state), ["Open File"]);
+        typed(&mut state, ">open");
+        assert_eq!(found(&state), ["Open Folder", "Open File"]);
         typed(&mut state, ">zzz");
         assert!(found(&state).is_empty());
         assert!(state.update(Message::Submitted).instruction.is_none());
