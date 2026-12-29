@@ -124,20 +124,26 @@ impl Application {
             Mode::Folder(_) | Mode::Project(_) => Subscription::none(),
         };
 
-        let palette = match &self.modal {
+        let panel = match &self.modal {
             Some(Modal::Palette(state)) => state.subscription().map(Message::Palette),
             Some(Modal::Settings(_)) | None => Subscription::none(),
+            Some(Modal::Candidate(state)) => state.subscription().map(Message::Candidate),
         };
 
         Subscription::batch([
             self.documents
-                .subscription(|id| self.layout.is_shown(layout::Tab::Document(id)))
+                .subscription(
+                    |id| self.layout.is_shown(layout::Tab::Document(id)),
+                    // Behind a modal, a question or a dialog, the find bar would take Tab and
+                    // Escape from what the user looks at, and Ctrl+F would open it.
+                    self.menu.is_active() || !self.is_covered(),
+                )
                 .map(Message::Documents),
             save,
             self.uniforms.subscription().map(Message::Uniforms),
             folder,
             explorer,
-            palette,
+            panel,
             self.recent.subscription().map(Message::Recent),
             unload_warning,
             system_theme,

@@ -19,8 +19,6 @@ use crate::{documents, menu, theme};
 /// What the text starts with that looks for an action rather than a file.
 const ACTIONS: char = '>';
 
-const WIDTH: f32 = 600.0;
-
 /// How high the list gets before it scrolls.
 const HEIGHT: f32 = 390.0;
 
@@ -66,6 +64,7 @@ pub enum Pick {
     /// Pause or start the clock.
     ToggleTime,
     ResetTime,
+    AddTime,
     /// Turn to this open document.
     Document(documents::Id),
     /// Open this file of the folder.
@@ -363,17 +362,12 @@ impl State {
             .id(widget::Id::new(ROWS))
             .spacing(4);
 
-        container(
-            column![
-                typing(input),
-                container(list).height(Shrink.max(HEIGHT)),
-                hint
-            ]
-            .spacing(4),
-        )
-        .padding(6)
-        .width(Fill.max(WIDTH))
-        .style(theme::dialog)
+        column![
+            typing(input),
+            container(list).height(Shrink.max(HEIGHT)),
+            hint
+        ]
+        .spacing(4)
         .into()
     }
 }

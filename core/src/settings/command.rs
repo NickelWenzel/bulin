@@ -43,6 +43,7 @@ pub enum Command {
     FocusPane9,
     ShowPreview,
     ShowUniforms,
+    AddUniform,
     ShowMain,
     SetMain,
     /// Lasts while its key is held.
@@ -104,7 +105,7 @@ pub const SHADOWED: [&str; 36] = [
 ];
 
 impl Command {
-    pub const ALL: [Command; 51] = [
+    pub const ALL: [Command; 52] = [
         Command::NewFile,
         Command::OpenFile,
         Command::SaveFileAs,
@@ -140,6 +141,7 @@ impl Command {
         Command::FocusPane9,
         Command::ShowPreview,
         Command::ShowUniforms,
+        Command::AddUniform,
         Command::ShowMain,
         Command::SetMain,
         Command::PreviewTab,
@@ -201,6 +203,7 @@ impl Command {
 
             Self::ShowPreview => "Show Preview",
             Self::ShowUniforms => "Show Uniforms",
+            Self::AddUniform => "Add Uniform",
             Self::Undo => "Undo",
             Self::Redo => "Redo",
             Self::ToggleComment => "Toggle Line Comment",
@@ -269,6 +272,7 @@ impl Command {
 
             Self::ShowPreview => &["ctrl+alt+p"],
             Self::ShowUniforms => &["ctrl+alt+u"],
+            Self::AddUniform => &[],
             Self::Undo => &["ctrl+z"],
             Self::Redo => &["ctrl+y", "ctrl+shift+z"],
             Self::ToggleComment => &["ctrl+/"],
@@ -322,6 +326,7 @@ impl Command {
                 | Self::GoForward
                 | Self::ShowPreview
                 | Self::ShowUniforms
+                | Self::AddUniform
                 | Self::AddComment
                 | Self::RemoveComment
         ) && self.pane().is_none()

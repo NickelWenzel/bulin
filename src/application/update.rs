@@ -535,6 +535,26 @@ impl Application {
                     None => task,
                 }
             }
+            Message::Candidate(message) => {
+                let Some(Modal::Candidate(state)) = &mut self.modal else {
+                    return Task::none();
+                };
+                let action = state.update(message, self.uniforms.uniforms());
+                let task = action.task.map(Message::Candidate);
+                let added = match action.instruction {
+                    Some(uniforms::candidate::Instruction::Add(name, value)) => {
+                        self.uniforms.add(&name, value)
+                    }
+                    Some(uniforms::candidate::Instruction::AddTime) => self.uniforms.add_time(),
+                    None => return task,
+                };
+                self.modal = None;
+                Task::batch([
+                    task,
+                    self.focus_document(),
+                    self.uniforms_updated(added, now),
+                ])
+            }
             Message::FilesListed(session, files) => {
                 let files = match files {
                     Ok(files) if session == self.sessions => self.files(files),
@@ -546,7 +566,7 @@ impl Application {
                 };
                 match &mut self.modal {
                     Some(Modal::Palette(state)) => state.list(files).map(Message::Palette),
-                    Some(Modal::Settings(_)) | None => Task::none(),
+                    Some(Modal::Settings(_) | Modal::Candidate(_)) | None => Task::none(),
                 }
             }
             Message::FolderSettings {
@@ -773,6 +793,10 @@ impl Application {
                 }
                 task
             }
+            Some(uniforms::Instruction::New) => Task::batch([
+                task,
+                self.run_command(core::settings::Command::AddUniform, false, now),
+            ]),
             Some(uniforms::Instruction::Layout) => {
                 self.program_changed();
                 match &mut self.mode {
@@ -847,6 +871,11 @@ impl Application {
             }
             core::settings::Command::ShowUniforms => {
                 return self.layout.show(layout::Tab::Uniforms).map(Message::Layout);
+            }
+            core::settings::Command::AddUniform => {
+                let (state, task) = uniforms::candidate::State::new(self.uniforms.uniforms());
+                self.modal = Some(Modal::Candidate(state));
+                return task.map(Message::Candidate);
             }
             core::settings::Command::AddComment | core::settings::Command::RemoveComment => {
                 // The user may be in the explorer, or have another tab over the document.
@@ -1161,7 +1190,7 @@ impl Application {
     /// Restarts the analyzer on `workspace`, returning its events. The documents close,
     /// since they belong to what the old server analyzed.
     fn restart(&mut self, workspace: analyzer::Workspace) -> Task<Message> {
-        self.close_palette();
+        self.close_panel();
         self.documents.clear(&mut self.analyzer);
         let events = self.analyzer.restart(workspace);
         let generation = self.analyzer.generation();
@@ -1170,10 +1199,10 @@ impl Application {
         events
     }
 
-    /// Closes the palette, whose entries are about what was open.
-    fn close_palette(&mut self) {
+    /// Closes the palette and the panel for a new uniform, which are about what was open.
+    fn close_panel(&mut self) {
         self.modal
-            .take_if(|modal| matches!(modal, Modal::Palette(_)));
+            .take_if(|modal| matches!(modal, Modal::Palette(_) | Modal::Candidate(_)));
     }
 
     /// Makes the editor follow the settings and saves them.
@@ -1240,7 +1269,7 @@ impl Application {
 
     /// Makes `project`, saved in `file` when it is, what the editor works on.
     pub(super) fn load(&mut self, file: Option<file::Name>, project: core::Project) {
-        self.close_palette();
+        self.close_panel();
         self.documents
             .open_project(&project.shader, &mut self.analyzer, &self.settings);
         self.uniforms = uniforms::State::new(project.uniforms, project.clock);

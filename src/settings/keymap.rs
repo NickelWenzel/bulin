@@ -164,6 +164,7 @@ pub fn action(command: settings::Command) -> Option<Action> {
         | settings::Command::FocusPane9
         | settings::Command::ShowPreview
         | settings::Command::ShowUniforms
+        | settings::Command::AddUniform
         | settings::Command::ShowActions
         | settings::Command::GoToFile
         | settings::Command::AddComment

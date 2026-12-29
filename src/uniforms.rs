@@ -1,6 +1,6 @@
 //! The uniforms editor: the user's uniforms and the clock behind `time`.
 
-mod candidate;
+pub mod candidate;
 mod circle;
 mod clock;
 mod editor;
@@ -14,7 +14,7 @@ use iced::{Center, Element, Fill, Subscription, Task};
 
 use crate::action::Action;
 use crate::control::icon::{self, icon};
-use crate::core::uniform::{Error, Type};
+use crate::core::uniform::Type;
 use crate::core::{Clock, Uniforms};
 use crate::theme;
 
@@ -39,9 +39,9 @@ pub enum Message {
     CancelTyping,
     /// Closes the open popover.
     Close,
-    Candidate(candidate::Message),
+    /// The user asked to add a uniform.
+    New,
     Remove(String),
-    AddTime,
     RemoveTime,
 }
 
@@ -52,14 +52,13 @@ pub enum Instruction {
     Ticked,
     /// Uniforms or time were added or removed.
     Layout,
+    /// Ask for a new uniform.
+    New,
 }
 
 pub struct State {
     uniforms: Uniforms,
     clock: Option<clock::State>,
-    candidate: candidate::State,
-    /// Whether the candidate's name can be added to the uniforms as they are now.
-    candidate_check: Result<(), Error>,
     typing: Option<Typing>,
     /// The uniform whose popover is open, and its editor's state. Only one is open at a time.
     editor: Option<(String, Editor)>,
@@ -74,19 +73,16 @@ pub struct Typing {
 
 impl State {
     pub fn new(uniforms: Uniforms, clock: Option<Clock>) -> Self {
-        let candidate = candidate::State::new();
         Self {
-            candidate_check: uniforms.check(candidate.name()),
             uniforms,
             clock: clock.map(clock::State::from),
-            candidate,
             typing: None,
             editor: None,
         }
     }
 
     pub fn update(&mut self, message: Message) -> Action<Instruction, Message> {
-        let action = match message {
+        match message {
             Message::Clock(message) => match self.clock.as_mut() {
                 Some(clock) => Action::instruction(match clock.update(message) {
                     clock::Instruction::Edited => Instruction::Edited,
@@ -208,20 +204,9 @@ impl State {
                 self.editor = None;
                 Action::none()
             }
-            Message::Candidate(candidate::Message::Submit) => {
+            Message::New => {
                 self.typing = None;
-                match self.candidate.submit(&mut self.uniforms) {
-                    Ok(()) => Action::instruction(Instruction::Layout),
-                    Err(error) => {
-                        tracing::debug!("uniform not added: {error}");
-                        Action::none()
-                    }
-                }
-            }
-            Message::Candidate(message) => {
-                self.typing = None;
-                self.candidate.update(message);
-                Action::none()
+                Action::instruction(Instruction::New)
             }
             Message::Remove(name) => {
                 self.typing = None;
@@ -234,46 +219,53 @@ impl State {
                     Action::none()
                 }
             }
-            Message::AddTime => {
-                self.typing = None;
-                self.clock = Some(clock::State::new());
-                Action::instruction(Instruction::Layout)
-            }
             Message::RemoveTime => {
                 self.typing = None;
                 self.clock = None;
                 Action::instruction(Instruction::Layout)
             }
-        };
+        }
+    }
 
-        // The check depends on the uniforms as well as the typed name.
-        self.candidate_check = self.uniforms.check(self.candidate.name());
-        action
+    /// Adds a uniform named `name`, unless the name can't be one or is taken.
+    pub fn add(&mut self, name: &str, value: Type) -> Action<Instruction, Message> {
+        self.typing = None;
+        match self.uniforms.add(name, value) {
+            Ok(()) => Action::instruction(Instruction::Layout),
+            Err(error) => {
+                tracing::debug!("uniform not added: {error}");
+                Action::none()
+            }
+        }
+    }
+
+    /// Adds `time`, unless it is there.
+    pub fn add_time(&mut self) -> Action<Instruction, Message> {
+        if self.clock.is_some() {
+            return Action::none();
+        }
+        self.typing = None;
+        self.clock = Some(clock::State::new());
+        Action::instruction(Instruction::Layout)
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let time: Element<'_, Message> = match &self.clock {
-            Some(clock) => row![
+        let time = self.clock.as_ref().map(|clock| {
+            row![
                 container(clock.view().map(Message::Clock)).width(Fill),
                 icon::button(icon::CLOSE, "Remove time", Some(Message::RemoveTime)),
             ]
             .spacing(4)
-            .into(),
-            None => button(
-                row![icon(icon::ADD), text("Add time")]
-                    .spacing(4)
-                    .align_y(Center),
-            )
-            .padding([3, 8])
-            .style(theme::flat)
-            .on_press(Message::AddTime)
-            .into(),
-        };
+        });
 
-        let candidate = self
-            .candidate
-            .view(&self.candidate_check)
-            .map(Message::Candidate);
+        let add = button(
+            row![icon(icon::ADD), text("Add uniform")]
+                .spacing(4)
+                .align_y(Center),
+        )
+        .padding([3, 8])
+        .style(theme::flat)
+        .on_press(Message::New);
 
         let uniforms = self.uniforms.iter().map(|value| {
             let typing = self
@@ -307,7 +299,7 @@ impl State {
         });
 
         scrollable(
-            column![candidate, hint, time]
+            column![add, hint, time]
                 .extend(uniforms)
                 .spacing(4)
                 .padding(8),
@@ -417,14 +409,6 @@ mod tests {
     use super::*;
     use crate::core::rotation::Rotation;
 
-    fn name(state: &mut State, name: &str) -> Option<Instruction> {
-        state
-            .update(Message::Candidate(candidate::Message::NameChanged(
-                name.to_owned(),
-            )))
-            .instruction
-    }
-
     fn set(name: &str, value: Type) -> Message {
         Message::Uniform {
             name: name.to_owned(),
@@ -450,46 +434,16 @@ mod tests {
     }
 
     #[test]
-    fn adding_a_uniform_changes_the_layout() {
+    fn adding_a_uniform_changes_the_layout_unless_its_name_is_taken() {
         let mut state = State::new(Uniforms::default(), None);
 
-        assert!(name(&mut state, "radius").is_none());
-        assert!(matches!(
-            state
-                .update(Message::Candidate(candidate::Message::Submit))
-                .instruction,
-            Some(Instruction::Layout)
-        ));
+        let added = state.add("radius", Type::Float(0.0)).instruction;
+        assert!(matches!(added, Some(Instruction::Layout)));
+        let again = state.add("radius", Type::Int(0)).instruction;
+        assert!(again.is_none());
+
+        assert_eq!(value(&state), Type::Float(0.0));
         assert_eq!(state.uniforms().iter().count(), 1);
-    }
-
-    #[test]
-    fn a_taken_name_is_not_added() {
-        let mut state = State::new(Uniforms::default(), None);
-        name(&mut state, "radius");
-        let _ = state.update(Message::Candidate(candidate::Message::Submit));
-        name(&mut state, "radius");
-
-        assert!(
-            state
-                .update(Message::Candidate(candidate::Message::Submit))
-                .instruction
-                .is_none()
-        );
-        assert_eq!(state.uniforms().iter().count(), 1);
-    }
-
-    #[test]
-    fn a_removed_name_can_be_added_again() {
-        let mut state = State::new(Uniforms::default(), None);
-        name(&mut state, "radius");
-        let _ = state.update(Message::Candidate(candidate::Message::Submit));
-        name(&mut state, "radius");
-        assert!(state.candidate_check.is_err());
-
-        let _ = state.update(Message::Remove("radius".to_owned()));
-
-        assert!(state.candidate_check.is_ok());
     }
 
     #[test]
@@ -541,10 +495,11 @@ mod tests {
         let mut state = State::new(Uniforms::default(), None);
 
         assert!(matches!(
-            state.update(Message::AddTime).instruction,
+            state.add_time().instruction,
             Some(Instruction::Layout)
         ));
         assert_eq!(state.time(), Some(0.0));
+        assert!(state.add_time().instruction.is_none(), "it is there");
         assert!(matches!(
             state.update(Message::RemoveTime).instruction,
             Some(Instruction::Layout)
@@ -1047,10 +1002,8 @@ mod tests {
             circle(circle::Message::Angle(90.0)),
             Message::CancelTyping,
             Message::Close,
-            Message::Candidate(candidate::Message::NameChanged("a".to_owned())),
-            Message::Candidate(candidate::Message::Submit),
+            Message::New,
             Message::Remove("missing".to_owned()),
-            Message::AddTime,
             Message::RemoveTime,
         ] {
             let mut state = typing("offset", Type::VecFloat2((1.0, 0.0)), 0, "2");
