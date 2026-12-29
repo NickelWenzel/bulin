@@ -1,6 +1,5 @@
 //! bulin's look: one dark theme, the sizes everything is laid out with, and the styles its widgets
-//! share. The surfaces and the accent match the editor's own find bar and popups, whose colors are
-//! fixed.
+//! share, the editor's included.
 
 use std::sync::LazyLock;
 
@@ -55,6 +54,34 @@ pub fn muted(theme: &Theme) -> text::Style {
 /// The surface of the editor.
 pub fn surface(theme: &Theme) -> container::Style {
     container::background(theme.palette().background.base.color)
+}
+
+/// The editor's interface: its popups, bars and marks look like the rest of the window. What only
+/// an editor has, such as brackets and find results, keeps the editor's own colors.
+pub fn editor(theme: &Theme) -> matcha_iced::Style {
+    let palette = theme.palette();
+    let background = palette.background;
+    let mut style = matcha_iced::Style::from_theme(theme);
+
+    // The palette's grays are surfaces, too dark to read line numbers in.
+    style.muted = background.base.color.mix(background.base.text, 0.6);
+    style.chip.background = background.weak.color;
+
+    style.diagnostics.error = palette.danger.base.color;
+    style.diagnostics.warning = palette.warning.base.color;
+
+    style.popup.surface = background.weakest.color;
+    style.popup.border = background.strong.color;
+    style.popup.selected = background.weak.color;
+
+    style.bar.surface = background.weakest.color;
+    style.bar.border = background.strong.color;
+    style.bar.text = background.base.text;
+    style.bar.error = palette.danger.base.color;
+    style.bar.field = background.weak.color;
+    style.bar.focus = palette.primary.base.color;
+    style.bar.selection = palette.primary.weak.color;
+    style
 }
 
 /// The lines between the parts of the window.
@@ -238,6 +265,30 @@ mod tests {
         ] {
             let contrast = swatch.base.color.relative_contrast(surface);
             assert!(contrast >= 4.5, "{name} text: {contrast}");
+        }
+    }
+
+    #[test]
+    fn the_editors_interface_is_readable() {
+        let style = editor(&theme());
+        let completion = style.popup.completion;
+        for (name, text, surface) in [
+            ("line number", style.muted, style.background),
+            ("error", style.diagnostics.error, style.background),
+            ("warning", style.diagnostics.warning, style.background),
+            ("popup", style.popup.text, style.popup.surface),
+            ("field", style.bar.text, style.bar.field),
+            ("placeholder", style.bar.placeholder, style.bar.field),
+            ("selected field text", style.bar.text, style.bar.selection),
+            ("no results", style.bar.error, style.bar.surface),
+            ("keyword", completion.keyword, style.popup.selected),
+            ("type", completion.ty, style.popup.selected),
+            ("field name", completion.field, style.popup.selected),
+            ("value", completion.value, style.popup.selected),
+            ("symbol", completion.symbol, style.popup.selected),
+        ] {
+            let contrast = text.relative_contrast(surface);
+            assert!(contrast >= 4.0, "{name}: {contrast}");
         }
     }
 }
