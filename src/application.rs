@@ -53,6 +53,8 @@ pub struct Application {
     previewed: Option<(documents::Id, String)>,
     modal: Option<Modal>,
     settings: core::Settings,
+    /// Whether the system is dark, or the browser on the web.
+    is_system_dark: bool,
     settings_writer: settings::Writer,
     /// Why the last action failed or what it found, until the next one.
     notice: Option<String>,
@@ -109,6 +111,10 @@ pub enum Message {
     /// The key was released that has the preview show a tab.
     PreviewTabEnded,
     SettingsSaved(Result<(), settings::storage::Error>),
+    /// The system says whether it is dark.
+    SystemTheme {
+        is_dark: bool,
+    },
 }
 
 impl Application {
@@ -125,6 +131,9 @@ impl Application {
                 (application, task)
             }
         };
+
+        application.is_system_dark = theme::system::is_dark();
+        application.documents.set_dark(application.is_dark());
 
         application.recent = recent::State::load();
         let Some(last) = application.recent.last().cloned() else {
@@ -156,7 +165,7 @@ impl Application {
         layout.follow(documents.tabs());
         documents.take_revealed();
 
-        let application = Self {
+        let mut application = Self {
             analyzer,
             analyzer_events: analyzer_events.abort_on_drop(),
             documents,
@@ -178,9 +187,11 @@ impl Application {
             previewed: None,
             modal: None,
             settings,
+            is_system_dark: false,
             settings_writer: settings::Writer::default(),
             notice: None,
         };
+        application.documents.set_dark(application.is_dark());
 
         (application, events)
     }

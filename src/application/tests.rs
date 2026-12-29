@@ -369,6 +369,29 @@ fn a_shortcut_toggle_survives_a_change_in_the_open_settings() {
 }
 
 #[test]
+fn the_window_follows_the_system_until_a_theme_is_chosen() {
+    let (mut app, _) = Application::with_settings(core::Settings::default());
+    let mut send = |message| {
+        let _ = app.update(message, Instant::now());
+        app.theme().palette().is_dark
+    };
+
+    assert!(send(Message::SystemTheme { is_dark: true }));
+    assert!(!send(Message::SystemTheme { is_dark: false }));
+
+    let _ = send(Message::Menu(menu::Message::Settings));
+    let choose = |theme| Message::Settings(settings::Message::Theme(theme));
+    assert!(send(choose(core::settings::Theme::Dark)));
+    assert!(send(Message::SystemTheme { is_dark: false }));
+    assert!(!send(choose(core::settings::Theme::Light)));
+    assert!(!send(Message::SystemTheme { is_dark: true }));
+
+    // What the system changed to meanwhile counts again.
+    assert!(send(choose(core::settings::Theme::System)));
+    assert!(app.settings_writer.is_saving());
+}
+
+#[test]
 fn the_inlay_hints_shortcut_toggles_and_saves_them() {
     let (mut app, _) = Application::with_settings(core::Settings::default());
     let shown = app.settings.editor.inlay_hints;

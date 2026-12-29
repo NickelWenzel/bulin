@@ -1,5 +1,7 @@
-//! bulin's look: one dark theme, the sizes everything is laid out with, and the styles its widgets
+//! bulin's look: a dark and a light theme, the sizes everything is laid out with, and the styles its widgets
 //! share, the editor's included.
+
+pub mod system;
 
 use std::sync::LazyLock;
 
@@ -26,9 +28,9 @@ pub const CONTROL: f32 = 24.0;
 /// The padding of a button with a label, which makes it as high as a field.
 pub const BUTTON: [f32; 2] = [3.0, 12.0];
 
-static THEME: LazyLock<Theme> = LazyLock::new(|| {
+static DARK: LazyLock<Theme> = LazyLock::new(|| {
     Theme::custom(
-        "bulin",
+        "bulin dark",
         palette::Seed {
             background: color!(0x1e1e1e),
             text: color!(0xcccccc),
@@ -40,8 +42,38 @@ static THEME: LazyLock<Theme> = LazyLock::new(|| {
     )
 });
 
-pub fn theme() -> Theme {
-    THEME.clone()
+static LIGHT: LazyLock<Theme> = LazyLock::new(|| {
+    Theme::custom(
+        "bulin light",
+        palette::Seed {
+            background: color!(0xffffff),
+            text: color!(0x3b3b3b),
+            primary: color!(0x006fc4),
+            success: color!(0x2b7a3f),
+            warning: color!(0x8a5c00),
+            danger: color!(0xc0311a),
+        },
+    )
+});
+
+pub fn theme(is_dark: bool) -> Theme {
+    let theme = if is_dark { &DARK } else { &LIGHT };
+    Theme::clone(theme)
+}
+
+/// The colors of code.
+pub fn syntax(is_dark: bool) -> matcha_core::TokenTheme {
+    if is_dark {
+        matcha_iced::matcha_dark_theme()
+    } else {
+        matcha_iced::matcha_light_theme()
+    }
+}
+
+/// The shadow of what floats over the rest of the window.
+pub fn shadow(theme: &Theme) -> Color {
+    let alpha = if theme.palette().is_dark { 0.4 } else { 0.2 };
+    Color::BLACK.scale_alpha(alpha)
 }
 
 /// Text that stands back behind the text next to it.
@@ -63,8 +95,9 @@ pub fn editor(theme: &Theme) -> matcha_iced::Style {
     let background = palette.background;
     let mut style = matcha_iced::Style::from_theme(theme);
 
-    // The palette's grays are surfaces, too dark to read line numbers in.
-    style.muted = background.base.color.mix(background.base.text, 0.6);
+    // The palette's grays are surfaces, too close to the background to read line numbers in.
+    let strength = if palette.is_dark { 0.6 } else { 0.86 };
+    style.muted = background.base.color.mix(background.base.text, strength);
     style.chip.background = background.weak.color;
 
     style.diagnostics.error = palette.danger.base.color;
@@ -78,7 +111,7 @@ pub fn editor(theme: &Theme) -> matcha_iced::Style {
     style.bar.border = background.strong.color;
     style.bar.text = background.base.text;
     style.bar.error = palette.danger.base.color;
-    style.bar.field = background.weak.color;
+    style.bar.field = field(theme);
     style.bar.focus = palette.primary.base.color;
     style.bar.selection = palette.primary.weak.color;
     style
@@ -124,7 +157,7 @@ pub fn dialog(theme: &Theme) -> container::Style {
             .color(palette.background.strong.color)
             .width(1),
         shadow: iced::Shadow {
-            color: Color::BLACK.scale_alpha(0.4),
+            color: shadow(theme),
             offset: iced::Vector::new(0.0, 4.0),
             blur_radius: 16.0,
         },
@@ -154,10 +187,13 @@ pub fn danger(theme: &Theme, status: button::Status) -> button::Style {
     filled(danger_surface(theme), theme, status)
 }
 
-/// The danger color as a surface: dark enough for light text, where the palette's is made to be read
-/// as text itself.
+/// The danger color as a surface: dark enough for light text, where the dark theme's is made to be
+/// read as text itself.
 fn danger_surface(theme: &Theme) -> Pair {
     let palette = theme.palette();
+    if !palette.is_dark {
+        return palette.danger.base;
+    }
     Pair::new(
         palette::darken(palette.danger.base.color, 0.28),
         palette.background.base.text,
@@ -214,13 +250,23 @@ pub fn options(theme: &Theme) -> menu::Style {
     }
 }
 
+/// Behind the text of a field. On a light surface a gray one would look disabled.
+fn field(theme: &Theme) -> Color {
+    let palette = theme.palette();
+    if palette.is_dark {
+        palette.background.weak.color
+    } else {
+        palette.background.base.color
+    }
+}
+
 /// A text input, with a red border unless what it holds is `valid`.
 pub fn input(valid: bool) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
     move |theme, status| {
         let style = text_input::default(theme, status);
         let palette = theme.palette();
         text_input::Style {
-            background: palette.background.weak.color.into(),
+            background: field(theme).into(),
             border: if valid {
                 style.border.rounded(RADIUS)
             } else {
@@ -240,55 +286,74 @@ mod tests {
 
     #[test]
     fn text_is_readable_on_every_surface() {
-        let theme = theme();
-        let palette = theme.palette();
-        let pairs = [
-            ("base", palette.background.base),
-            ("weakest", palette.background.weakest),
-            ("weak", palette.background.weak),
-            ("strong", palette.background.strong),
-            ("strongest", palette.background.strongest),
-            ("primary", palette.primary.base),
-            ("selected", palette.primary.weak),
-            ("danger", danger_surface(&theme)),
-        ];
-        for (name, pair) in pairs {
-            let contrast = pair.color.relative_contrast(pair.text);
-            assert!(contrast >= 4.5, "{name}: {contrast}");
-        }
+        for theme in [theme(true), theme(false)] {
+            let palette = theme.palette();
+            let pairs = [
+                ("base", palette.background.base),
+                ("weakest", palette.background.weakest),
+                ("weak", palette.background.weak),
+                ("strong", palette.background.strong),
+                ("strongest", palette.background.strongest),
+                ("primary", palette.primary.base),
+                ("selected", palette.primary.weak),
+                ("danger", danger_surface(&theme)),
+            ];
+            for (name, pair) in pairs {
+                let contrast = pair.color.relative_contrast(pair.text);
+                assert!(contrast >= 4.5, "{theme}, {name}: {contrast}");
+            }
 
-        let surface = palette.background.weakest.color;
-        for (name, swatch) in [
-            ("danger", palette.danger),
-            ("warning", palette.warning),
-            ("success", palette.success),
-        ] {
-            let contrast = swatch.base.color.relative_contrast(surface);
-            assert!(contrast >= 4.5, "{name} text: {contrast}");
+            let surface = palette.background.weakest.color;
+            for (name, swatch) in [
+                ("danger", palette.danger),
+                ("warning", palette.warning),
+                ("success", palette.success),
+            ] {
+                let contrast = swatch.base.color.relative_contrast(surface);
+                assert!(contrast >= 4.5, "{theme}, {name} text: {contrast}");
+            }
         }
     }
 
     #[test]
     fn the_editors_interface_is_readable() {
-        let style = editor(&theme());
-        let completion = style.popup.completion;
-        for (name, text, surface) in [
-            ("line number", style.muted, style.background),
-            ("error", style.diagnostics.error, style.background),
-            ("warning", style.diagnostics.warning, style.background),
-            ("popup", style.popup.text, style.popup.surface),
-            ("field", style.bar.text, style.bar.field),
-            ("placeholder", style.bar.placeholder, style.bar.field),
-            ("selected field text", style.bar.text, style.bar.selection),
-            ("no results", style.bar.error, style.bar.surface),
-            ("keyword", completion.keyword, style.popup.selected),
-            ("type", completion.ty, style.popup.selected),
-            ("field name", completion.field, style.popup.selected),
-            ("value", completion.value, style.popup.selected),
-            ("symbol", completion.symbol, style.popup.selected),
-        ] {
-            let contrast = text.relative_contrast(surface);
-            assert!(contrast >= 4.0, "{name}: {contrast}");
+        for theme in [theme(true), theme(false)] {
+            let style = editor(&theme);
+            let completion = style.popup.completion;
+            for (name, text, surface) in [
+                ("line number", style.muted, style.background),
+                ("error", style.diagnostics.error, style.background),
+                ("warning", style.diagnostics.warning, style.background),
+                ("popup", style.popup.text, style.popup.surface),
+                ("field", style.bar.text, style.bar.field),
+                ("placeholder", style.bar.placeholder, style.bar.field),
+                ("selected field text", style.bar.text, style.bar.selection),
+                ("no results", style.bar.error, style.bar.surface),
+                ("keyword", completion.keyword, style.popup.selected),
+                ("type", completion.ty, style.popup.selected),
+                ("field name", completion.field, style.popup.selected),
+                ("value", completion.value, style.popup.selected),
+                ("symbol", completion.symbol, style.popup.selected),
+            ] {
+                let contrast = text.relative_contrast(surface);
+                assert!(contrast >= 4.0, "{theme}, {name}: {contrast}");
+            }
+        }
+    }
+
+    #[test]
+    fn code_is_readable_in_both_themes() {
+        for is_dark in [true, false] {
+            let syntax = syntax(is_dark);
+            let background = theme(is_dark).palette().background.base.color;
+            for capture in matcha_core::TokenTheme::vocabulary() {
+                let Some(span) = syntax.resolve(capture) else {
+                    continue;
+                };
+                let color = Color::from_rgb8(span.fg.r, span.fg.g, span.fg.b);
+                let contrast = color.relative_contrast(background);
+                assert!(contrast >= 3.0, "dark: {is_dark}, {capture}: {contrast}");
+            }
         }
     }
 }

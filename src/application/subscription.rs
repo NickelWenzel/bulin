@@ -11,6 +11,8 @@ impl Application {
             Subscription::none()
         };
 
+        let system_theme = theme::system::changes().map(|is_dark| Message::SystemTheme { is_dark });
+
         // The listener takes no captures, so the chords come with each event. Releasing a modifier
         // first still leaves the key held.
         let chords = self
@@ -50,6 +52,7 @@ impl Application {
                 state.subscription().map(Message::Settings),
                 self.uniforms.subscription().map(Message::Uniforms),
                 unload_warning,
+                system_theme,
                 preview_ended,
             ]);
         }
@@ -131,6 +134,7 @@ impl Application {
             explorer,
             self.recent.subscription().map(Message::Recent),
             unload_warning,
+            system_theme,
             escape,
             shortcuts,
             preview_ended,

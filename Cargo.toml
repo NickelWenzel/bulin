@@ -45,6 +45,11 @@ matcha-iced = { git = "https://github.com/NickelWenzel/matcha.git", rev = "4fe23
     "lsp",
 ] }
 tree-sitter-wesl = "0.1.0"
+# iced loses the system's theme when it opens a window, and stops following it on some systems.
+mundy = { version = "0.2.3", default-features = false, features = [
+    "async-io",
+    "color-scheme",
+] }
 once_cell = "1.21"
 percent-encoding = "2.3"
 rfd = "0.17.2"

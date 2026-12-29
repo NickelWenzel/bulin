@@ -231,7 +231,16 @@ impl Application {
     }
 
     pub fn theme(&self) -> Theme {
-        theme::theme()
+        theme::theme(self.is_dark())
+    }
+
+    /// Whether the window is dark.
+    pub(super) fn is_dark(&self) -> bool {
+        match self.settings.theme {
+            core::settings::Theme::System => self.is_system_dark,
+            core::settings::Theme::Light => false,
+            core::settings::Theme::Dark => true,
+        }
     }
 }
 

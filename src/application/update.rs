@@ -732,6 +732,11 @@ impl Application {
                 }
                 task.map(Message::SettingsSaved)
             }
+            Message::SystemTheme { is_dark } => {
+                self.is_system_dark = is_dark;
+                self.documents.set_dark(self.is_dark());
+                Task::none()
+            }
         }
     }
 
@@ -1032,6 +1037,7 @@ impl Application {
 
     /// Makes the editor follow the settings and saves them.
     fn settings_changed(&mut self, now: Instant) -> Task<Message> {
+        self.documents.set_dark(self.is_dark());
         Task::batch([
             self.documents
                 .apply(&self.settings, now)
