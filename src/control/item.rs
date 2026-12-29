@@ -33,15 +33,24 @@ pub fn selectable<'a, Message: Clone + 'a>(
     message: Option<Message>,
     is_selected: Option<bool>,
 ) -> Element<'a, Message> {
-    let alpha = if message.is_some() { 0.7 } else { 0.4 };
+    let is_enabled = message.is_some();
+    let alpha = if is_enabled { 0.7 } else { 0.4 };
     button(
         row![
             container(mark.map(icon)).width(MARK),
             label,
             text(shortcut)
                 .size(theme::SMALL)
-                .style(move |theme: &Theme| text::Style {
-                    color: Some(theme.palette().background.base.text.scale_alpha(alpha)),
+                .style(move |theme: &Theme| {
+                    let palette = theme.palette();
+                    let text = if is_selected == Some(true) && is_enabled {
+                        palette.primary.base.text
+                    } else {
+                        palette.background.base.text
+                    };
+                    text::Style {
+                        color: Some(text.scale_alpha(alpha)),
+                    }
                 }),
         ]
         .align_y(Center),

@@ -41,6 +41,15 @@ pub const WINDOW_MAXIMIZE: char = '\u{eab9}';
 pub const WINDOW_MINIMIZE: char = '\u{eaba}';
 pub const WINDOW_RESTORE: char = '\u{eabb}';
 
+/// The glyph of a file called `name`.
+pub fn file(name: &str) -> char {
+    match name.rsplit_once('.') {
+        Some((_, "wesl" | "wgsl")) => CODE,
+        Some((_, "toml" | "json")) => GEAR,
+        Some(_) | None => FILE,
+    }
+}
+
 /// The icon `glyph`, one of this module's constants.
 pub fn icon<'a>(glyph: char) -> text::Text<'a, Theme> {
     text(glyph).font(CODICON).size(16).line_height(1.0)

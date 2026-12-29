@@ -317,6 +317,28 @@ impl State {
         .into()
     }
 
+    /// Pauses or starts the clock, when `time` is on.
+    pub fn toggle_time(&mut self) -> Action<Instruction, Message> {
+        match &mut self.clock {
+            Some(clock) => {
+                clock.toggle();
+                Action::instruction(Instruction::Edited)
+            }
+            None => Action::none(),
+        }
+    }
+
+    /// Sets the clock back to zero, when `time` is on.
+    pub fn reset_time(&mut self) -> Action<Instruction, Message> {
+        match &mut self.clock {
+            Some(clock) => {
+                clock.reset();
+                Action::instruction(Instruction::Edited)
+            }
+            None => Action::none(),
+        }
+    }
+
     pub fn uniforms(&self) -> &Uniforms {
         &self.uniforms
     }

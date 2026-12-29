@@ -231,6 +231,20 @@ pub async fn scan_dir(handle: Handle, dir: Option<Path>) -> Result<Vec<Entry>, E
     Ok(entries)
 }
 
+/// Every file of the folder at `handle` outside the skipped directories, sorted.
+pub async fn files(handle: Handle) -> Result<Vec<Path>, Error> {
+    let files = tokio::task::spawn_blocking(move || {
+        let mut files: Vec<_> = walk(&handle.root)
+            .1
+            .into_iter()
+            .filter_map(|file| relative(&handle.root, &file))
+            .collect();
+        files.sort();
+        files
+    });
+    files.await.map_err(|error| Error::Io(error.to_string()))
+}
+
 /// Writes `text` to the file `path` in the folder at `handle`, if the file is what `expect` says.
 ///
 /// The text goes to a temp file under `.bulin/tmp/` first, which then replaces the file, so the
@@ -700,6 +714,19 @@ mod tests {
 
     fn has(files: &Files, file: &str, text: Option<&str>) -> bool {
         files.get(&path(file)).map(Option::as_deref) == Some(text)
+    }
+
+    #[test]
+    fn it_lists_every_file_outside_the_skipped_directories() {
+        let (dir, handle) = folder(&[
+            ("b.txt", ""),
+            ("sub/deep/a.wesl", ""),
+            (".git/config", ""),
+            (".bulin/settings.json", ""),
+        ]);
+        let listed = runtime().block_on(files(handle)).unwrap();
+        assert_eq!(listed, [path("b.txt"), path("sub/deep/a.wesl")]);
+        drop(dir);
     }
 
     #[test]

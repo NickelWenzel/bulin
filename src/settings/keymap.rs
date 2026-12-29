@@ -124,6 +124,63 @@ pub fn matcha(chord: &settings::Chord) -> Vec<keymap::Chord> {
         .collect()
 }
 
+/// The editor's action for `command`, or `None` for one of bulin's own.
+pub fn action(command: settings::Command) -> Option<Action> {
+    match command {
+        settings::Command::NewFile
+        | settings::Command::OpenFile
+        | settings::Command::SaveFileAs
+        | settings::Command::NewProject
+        | settings::Command::OpenProject
+        | settings::Command::SaveProject
+        | settings::Command::SaveProjectAs
+        | settings::Command::OpenFolder
+        | settings::Command::CloseFolder
+        | settings::Command::OpenRecent
+        | settings::Command::ShowMain
+        | settings::Command::SetMain
+        | settings::Command::PreviewTab
+        | settings::Command::OpenSettings
+        | settings::Command::FocusMenuBar
+        | settings::Command::FocusExplorer
+        | settings::Command::ToggleExplorer
+        | settings::Command::ToggleInlayHints
+        | settings::Command::ToggleWhitespace
+        | settings::Command::CloseTab
+        | settings::Command::NextTab
+        | settings::Command::PreviousTab
+        | settings::Command::MoveTabRight
+        | settings::Command::MoveTabLeft
+        | settings::Command::GoBack
+        | settings::Command::GoForward
+        | settings::Command::FocusPane1
+        | settings::Command::FocusPane2
+        | settings::Command::FocusPane3
+        | settings::Command::FocusPane4
+        | settings::Command::FocusPane5
+        | settings::Command::FocusPane6
+        | settings::Command::FocusPane7
+        | settings::Command::FocusPane8
+        | settings::Command::FocusPane9
+        | settings::Command::ShowPreview
+        | settings::Command::ShowUniforms
+        | settings::Command::ShowActions
+        | settings::Command::GoToFile
+        | settings::Command::AddComment
+        | settings::Command::RemoveComment => None,
+        settings::Command::Undo => Some(Action::Undo),
+        settings::Command::Redo => Some(Action::Redo),
+        settings::Command::ToggleComment => Some(Action::ToggleComment),
+        settings::Command::DeleteLine => Some(Action::DeleteLine),
+        settings::Command::AddNextOccurrence => Some(Action::AddNextOccurrence),
+        settings::Command::SelectAllOccurrences => Some(Action::SelectAllOccurrences),
+        settings::Command::JumpToBracket => Some(Action::JumpToBracket),
+        settings::Command::TriggerCompletion => Some(Action::TriggerCompletion),
+        settings::Command::Format => Some(Action::Format),
+        settings::Command::GotoDefinition => Some(Action::GotoDefinition),
+    }
+}
+
 /// The editor's key overrides for `keybindings`, in the order a `Keymap` takes them.
 ///
 /// The chords of bulin's own commands and menus and the editor defaults no longer in force are
@@ -139,63 +196,17 @@ pub fn overrides(keybindings: &settings::Keybindings) -> Vec<(keymap::Chord, Opt
 
     for command in settings::Command::ALL {
         let chords = keybindings.chords(command);
-        let action = match command {
-            settings::Command::NewFile
-            | settings::Command::OpenFile
-            | settings::Command::SaveFileAs
-            | settings::Command::NewProject
-            | settings::Command::OpenProject
-            | settings::Command::SaveProject
-            | settings::Command::SaveProjectAs
-            | settings::Command::OpenFolder
-            | settings::Command::CloseFolder
-            | settings::Command::OpenRecent
-            | settings::Command::ShowMain
-            | settings::Command::SetMain
-            | settings::Command::PreviewTab
-            | settings::Command::OpenSettings
-            | settings::Command::FocusMenuBar
-            | settings::Command::FocusExplorer
-            | settings::Command::ToggleExplorer
-            | settings::Command::ToggleInlayHints
-            | settings::Command::ToggleWhitespace
-            | settings::Command::CloseTab
-            | settings::Command::NextTab
-            | settings::Command::PreviousTab
-            | settings::Command::MoveTabRight
-            | settings::Command::MoveTabLeft
-            | settings::Command::GoBack
-            | settings::Command::GoForward
-            | settings::Command::FocusPane1
-            | settings::Command::FocusPane2
-            | settings::Command::FocusPane3
-            | settings::Command::FocusPane4
-            | settings::Command::FocusPane5
-            | settings::Command::FocusPane6
-            | settings::Command::FocusPane7
-            | settings::Command::FocusPane8
-            | settings::Command::FocusPane9
-            | settings::Command::ShowPreview
-            | settings::Command::ShowUniforms => {
-                unbound.extend(chords.iter().map(settings::Chord::first).cloned());
-                continue;
-            }
+        let Some(action) = action(command) else {
+            unbound.extend(chords.iter().map(settings::Chord::first).cloned());
             // The editor has these on Ctrl+K itself, which bulin's own commands share.
-            settings::Command::AddComment | settings::Command::RemoveComment => {
-                let chords = chords.into_iter().chain(command.defaults());
-                unbound.extend(chords.map(|chord| chord.first().clone()));
-                continue;
+            if matches!(
+                command,
+                settings::Command::AddComment | settings::Command::RemoveComment
+            ) {
+                let defaults = command.defaults();
+                unbound.extend(defaults.iter().map(settings::Chord::first).cloned());
             }
-            settings::Command::Undo => Action::Undo,
-            settings::Command::Redo => Action::Redo,
-            settings::Command::ToggleComment => Action::ToggleComment,
-            settings::Command::DeleteLine => Action::DeleteLine,
-            settings::Command::AddNextOccurrence => Action::AddNextOccurrence,
-            settings::Command::SelectAllOccurrences => Action::SelectAllOccurrences,
-            settings::Command::JumpToBracket => Action::JumpToBracket,
-            settings::Command::TriggerCompletion => Action::TriggerCompletion,
-            settings::Command::Format => Action::Format,
-            settings::Command::GotoDefinition => Action::GotoDefinition,
+            continue;
         };
 
         unbound.extend(

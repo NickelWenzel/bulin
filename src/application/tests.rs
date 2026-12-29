@@ -25,6 +25,7 @@ use crate::explorer;
 use crate::file;
 use crate::layout;
 use crate::menu;
+use crate::palette;
 use crate::project;
 use crate::prompt::{Answer, Prompt};
 use crate::recent;
@@ -2686,6 +2687,7 @@ fn shortcuts_turn_and_close_the_tabs_unless_something_covers_them() {
 #[test]
 fn the_menus_offer_every_action_of_a_project_and_of_a_folder() {
     let edit = ["Undo", "Redo", "Find", "Replace"];
+    let find = ["ShowActions", "GoToFile"];
     let view = [
         "ShowPreview",
         "ShowUniforms",
@@ -2710,7 +2712,10 @@ fn the_menus_offer_every_action_of_a_project_and_of_a_folder() {
         "SaveProjectAs",
         "OpenFolder",
     ];
-    assert_eq!(offered(&driver), [&project[..], &edit, &view].concat());
+    assert_eq!(
+        offered(&driver),
+        [&project[..], &edit, &find, &view].concat()
+    );
 
     let dir = folder();
     driver.enter(&dir);
@@ -2725,7 +2730,7 @@ fn the_menus_offer_every_action_of_a_project_and_of_a_folder() {
     let explorer = ["ToggleExplorer"];
     assert_eq!(
         offered(&driver),
-        [&folder[..], &edit, &explorer, &view].concat()
+        [&folder[..], &edit, &find, &explorer, &view].concat()
     );
 
     driver.app.settings.editor.find = false;
@@ -3440,6 +3445,7 @@ fn type_keys(driver: &mut Driver, chords: &str) {
             "enter" => Key::Named(key::Named::Enter),
             "escape" => Key::Named(key::Named::Escape),
             "f9" => Key::Named(key::Named::F9),
+            "f1" => Key::Named(key::Named::F1),
             "f10" => Key::Named(key::Named::F10),
             letter => Key::Character(letter.into()),
         };
@@ -3480,7 +3486,7 @@ fn tap_alt(driver: &mut Driver) {
 
 #[test]
 fn the_menus_are_walked_and_used_by_keys() {
-    let settings = |driver: &Driver| driver.app.modal.is_some();
+    let settings = |driver: &Driver| matches!(driver.app.modal, Some(Modal::Settings(_)));
     for (keys, expected) in [
         ("alt+v s", true),
         ("alt+v up enter", true),
@@ -3609,7 +3615,7 @@ fn comment_keys_leave_a_document_the_user_is_not_in_alone() {
 #[test]
 fn a_menu_opened_by_keys_ignores_the_resting_mouse() {
     let mut driver = Driver::new();
-    let entered = || Message::Menu(menu::Message::Entered(menu::Title::View, 0));
+    let entered = || Message::Menu(menu::Message::Entered(menu::Title::View, 4));
     type_keys(&mut driver, "alt+v end");
     driver.update(entered());
     type_keys(&mut driver, "enter");
@@ -3926,4 +3932,210 @@ fn a_folder_remembers_that_its_explorer_is_collapsed() {
     assert!(driver.app.layout.is_sidebar_collapsed());
     restore(&mut driver);
     assert!(driver.app.layout.is_sidebar_collapsed());
+}
+
+/// Types `text` into the open palette and picks the best match.
+fn find_and_pick(driver: &mut Driver, text: &str) {
+    assert!(matches!(driver.app.modal, Some(Modal::Palette(_))));
+    driver.update(Message::Palette(palette::Message::Typed(text.to_owned())));
+    driver.update(Message::Palette(palette::Message::Submitted));
+}
+
+/// The names of the actions the palette offers now.
+fn actions(driver: &Driver) -> Vec<String> {
+    let actions = driver.app.actions();
+    actions.into_iter().map(|entry| entry.label).collect()
+}
+
+/// The paths of the files the palette offers for those storage lists.
+fn files(driver: &Driver, listed: &[&str]) -> Vec<String> {
+    let files = driver
+        .app
+        .files(listed.iter().map(|file| path(file)).collect());
+    files
+        .into_iter()
+        .map(|entry| match entry.detail.as_str() {
+            "" => entry.label,
+            detail => format!("{detail}/{}", entry.label),
+        })
+        .collect()
+}
+
+#[test]
+fn the_palette_offers_every_command() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    let mut offered = actions(&driver);
+    driver.enter(&dir);
+    type_keys(&mut driver, "ctrl+alt+right");
+    driver.explore(explorer::Message::Open(path("lib.wesl")));
+    offered.extend(actions(&driver));
+
+    for command in core::settings::Command::ALL {
+        let is_left_out = matches!(
+            command,
+            // The first is what shows them, and the second lasts while its key is held.
+            core::settings::Command::ShowActions
+                | core::settings::Command::PreviewTab
+                // The user hasn't gone back.
+                | core::settings::Command::GoForward
+        ) || command.pane().is_some_and(|number| number > 3);
+        let label = command.label().to_owned();
+        assert_eq!(offered.contains(&label), !is_left_out, "{label}");
+    }
+    for label in ["Save", "Save File", "Find", "Replace", "New Folder"] {
+        assert!(offered.contains(&label.to_owned()), "{label}");
+    }
+}
+
+#[test]
+fn an_action_offered_twice_is_named_once() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    for _ in 0..2 {
+        let mut offered = actions(&driver);
+        let count = offered.len();
+        offered.dedup();
+        assert_eq!(offered.len(), count);
+        driver.enter(&dir);
+    }
+}
+
+#[test]
+fn actions_run_from_the_palette() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    let before = driver.content();
+
+    for keys in ["ctrl+shift+p", "f1"] {
+        type_keys(&mut driver, keys);
+        find_and_pick(&mut driver, ">toggle line comment");
+        assert!(driver.app.modal.is_none());
+    }
+    assert_eq!(driver.content(), before);
+    type_keys(&mut driver, "f1");
+    find_and_pick(&mut driver, ">add line comment");
+    assert_eq!(driver.content(), format!("// {before}"));
+    type_keys(&mut driver, "f1");
+    find_and_pick(&mut driver, ">undo");
+    assert_eq!(driver.content(), before);
+
+    type_keys(&mut driver, "f1");
+    find_and_pick(&mut driver, ">toggle explorer");
+    assert!(driver.app.layout.is_sidebar_collapsed());
+    type_keys(&mut driver, "f1");
+    find_and_pick(&mut driver, ">new folder");
+    assert!(!driver.app.layout.is_sidebar_collapsed());
+    assert!(state(&driver).is_in_explorer());
+
+    type_keys(&mut driver, "f1");
+    find_and_pick(&mut driver, ">open settings");
+    assert!(matches!(driver.app.modal, Some(Modal::Settings(_))));
+    type_keys(&mut driver, "ctrl+p");
+    assert!(matches!(driver.app.modal, Some(Modal::Settings(_))));
+}
+
+#[test]
+fn time_stops_and_restarts_from_the_palette() {
+    let mut driver = Driver::new();
+    assert!(!actions(&driver).contains(&"Pause Time".to_owned()));
+    driver.update(Message::Uniforms(uniforms::Message::AddTime));
+
+    type_keys(&mut driver, "f1");
+    find_and_pick(&mut driver, ">pause time");
+
+    assert!(!driver.app.uniforms.clock().unwrap().is_running());
+    assert!(actions(&driver).contains(&"Start Time".to_owned()));
+}
+
+#[test]
+fn escape_closes_the_palette() {
+    let mut driver = Driver::new();
+    type_keys(&mut driver, "ctrl+p");
+    // The other shortcuts wait meanwhile.
+    type_keys(&mut driver, "ctrl+w");
+    assert_eq!(tabs(&driver).len(), 1);
+
+    driver.update(Message::Escape);
+
+    assert!(driver.app.modal.is_none());
+}
+
+#[test]
+fn files_open_from_the_palette_to_stay() {
+    let dir = folder();
+    fs::write(dir.path().join("notes.txt"), "not a shader").unwrap();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+
+    for file in ["lib.wesl", "other.wesl"] {
+        type_keys(&mut driver, "ctrl+p");
+        find_and_pick(&mut driver, file);
+        assert_eq!(driver.document().name(), file);
+    }
+    assert_eq!(open_files(&driver), ["lib.wesl", "main.wesl", "other.wesl"]);
+
+    // Storage lists the files that aren't shaders.
+    type_keys(&mut driver, "ctrl+p");
+    let listed = driver
+        .outputs()
+        .into_iter()
+        .find(|message| matches!(message, Message::FilesListed(..)));
+    driver.update(listed.expect("opening it lists the files"));
+    find_and_pick(&mut driver, "notes");
+    for message in driver.outputs() {
+        driver.update(message);
+    }
+    assert_eq!(driver.document().name(), "notes.txt");
+}
+
+#[test]
+fn the_files_used_last_come_first() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    driver.enter(&dir);
+    for file in ["other.wesl", "lib.wesl"] {
+        type_keys(&mut driver, "ctrl+p");
+        find_and_pick(&mut driver, file);
+    }
+    let listed = [
+        "wesl.toml",
+        "sub/a.wesl",
+        "lib.wesl",
+        "main.wesl",
+        "other.wesl",
+    ];
+    assert_eq!(
+        files(&driver, &listed),
+        [
+            "other.wesl",
+            "main.wesl",
+            "lib.wesl",
+            "sub/a.wesl",
+            "wesl.toml"
+        ]
+    );
+
+    // Picking right away goes back and forth between two files.
+    type_keys(&mut driver, "ctrl+p");
+    driver.update(Message::Palette(palette::Message::Submitted));
+    assert_eq!(driver.document().name(), "other.wesl");
+}
+
+#[test]
+fn the_palette_closes_with_the_folder_it_is_about() {
+    let dir = folder();
+    let mut driver = Driver::new();
+    type_keys(&mut driver, "ctrl+p");
+    driver.enter(&dir);
+    assert!(driver.app.modal.is_none());
+
+    type_keys(&mut driver, "ctrl+p");
+    driver.update(Message::FilesListed(0, Ok(vec![path("stale.wesl")])));
+    driver.update(Message::Palette(palette::Message::Typed(
+        "stale".to_owned(),
+    )));
+    driver.update(Message::Palette(palette::Message::Submitted));
+    assert!(driver.app.modal.is_some(), "it isn't in this folder");
 }

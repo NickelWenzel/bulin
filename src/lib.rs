@@ -12,6 +12,7 @@ mod folder;
 mod history;
 mod layout;
 mod menu;
+mod palette;
 mod project;
 mod prompt;
 mod recent;

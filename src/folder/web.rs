@@ -728,6 +728,31 @@ pub async fn scan_dir(handle: Handle, dir: Option<Path>) -> Result<Vec<Entry>, E
     ))
 }
 
+/// Every file of the folder at `handle` outside the skipped directories, sorted.
+pub async fn files(handle: Handle) -> Result<Vec<Path>, Error> {
+    let range = range(handle.id, None)?;
+    let database = open().await?;
+    let transaction = database
+        .0
+        .transaction(&[FILES], TransactionMode::ReadOnly)
+        .map_err(error)?;
+    let keys = transaction
+        .object_store(FILES)
+        .map_err(error)?
+        .get_all_keys(Some(Query::KeyRange(range)), None)
+        .map_err(error)?
+        .await
+        .map_err(error)?;
+
+    let mut files: Vec<_> = keys
+        .into_iter()
+        .filter_map(|key| Path::new(&path_of(key)?).ok())
+        .filter(|path| !folder::is_skipped(path))
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
 /// Writes `text` to the file `path` in the folder at `handle`, if the file is what `expect` says.
 pub async fn write(
     handle: Handle,

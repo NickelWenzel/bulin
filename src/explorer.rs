@@ -327,19 +327,7 @@ impl State {
         document: Option<&Path>,
         main: Option<&Path>,
     ) -> Element<'a, Message> {
-        // New entries go next to the selected one, or into the selected directory.
-        let place = match self.current() {
-            Some(Entry {
-                kind: Kind::Dir,
-                path,
-            }) => Some(path),
-            Some(Entry {
-                kind: Kind::File,
-                path,
-            }) => path.parent(),
-            None => None,
-        }
-        .filter(|place| !is_generated(place));
+        let place = self.place();
         let header = container(
             row![
                 text(name)
@@ -454,6 +442,37 @@ impl State {
             .unwrap_or(0);
         // The editor would otherwise keep taking the keys.
         Task::batch([operate(focusable::unfocus()), self.go(position).task])
+    }
+
+    /// The directory a new entry goes in: the selected one, or the one the selected file is in.
+    fn place(&self) -> Option<Path> {
+        match self.current() {
+            Some(Entry {
+                kind: Kind::Dir,
+                path,
+            }) => Some(path),
+            Some(Entry {
+                kind: Kind::File,
+                path,
+            }) => path.parent(),
+            None => None,
+        }
+        .filter(|place| !is_generated(place))
+    }
+
+    /// Starts naming a new entry of the given `kind`, returning the directory to list for it.
+    pub fn start(&mut self, kind: Kind) -> (Option<Path>, Task<Message>) {
+        self.menu = None;
+        let name = match kind {
+            Kind::File => UNTITLED,
+            Kind::Dir => "",
+        };
+        let action = self.create(self.place(), kind, name);
+        let dir = match action.instruction {
+            Some(Instruction::Expand(dir)) => Some(dir),
+            Some(_) | None => None,
+        };
+        (dir, action.task)
     }
 
     /// Whether it has the keys.
@@ -701,11 +720,7 @@ impl State {
         let glyph = match entry.kind {
             Kind::Dir if self.listings.contains_key(&Some(path.clone())) => icon::FOLDER_OPENED,
             Kind::Dir => icon::FOLDER,
-            Kind::File => match path.name().rsplit_once('.') {
-                Some((_, "wesl" | "wgsl")) => icon::CODE,
-                Some((_, "toml" | "json")) => icon::GEAR,
-                Some(_) | None => icon::FILE,
-            },
+            Kind::File => icon::file(path.name()),
         };
         let name = text(path.name())
             .size(theme::BODY)

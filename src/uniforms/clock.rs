@@ -36,12 +36,11 @@ impl State {
     pub fn update(&mut self, message: Message) -> Instruction {
         match message {
             Message::Toggle => {
-                self.clock.toggle();
-                self.last_tick = None;
+                self.toggle();
                 Instruction::Edited
             }
             Message::Reset => {
-                self.clock.reset();
+                self.reset();
                 Instruction::Edited
             }
             Message::Tick(now) => {
@@ -52,6 +51,15 @@ impl State {
                 Instruction::Ticked
             }
         }
+    }
+
+    pub fn toggle(&mut self) {
+        self.clock.toggle();
+        self.last_tick = None;
+    }
+
+    pub fn reset(&mut self) {
+        self.clock.reset();
     }
 
     pub fn view(&self) -> Element<'_, Message> {

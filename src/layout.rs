@@ -394,6 +394,11 @@ impl State {
         Some(self.turn_to(pane))
     }
 
+    /// Whether [`State::focus`] finds a pane with this `number`.
+    pub fn has_pane(&self, number: usize) -> bool {
+        (1..=self.panes.len()).contains(&number)
+    }
+
     /// Moves the tab that shows in the focused pane to the next pane on `side`, in the order of
     /// [`State::order`], or to a new one when there is none. The only tab of the outermost pane
     /// stays, since a new pane would look the same.

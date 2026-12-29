@@ -124,6 +124,11 @@ impl Application {
             Mode::Folder(_) | Mode::Project(_) => Subscription::none(),
         };
 
+        let palette = match &self.modal {
+            Some(Modal::Palette(state)) => state.subscription().map(Message::Palette),
+            Some(Modal::Settings(_)) | None => Subscription::none(),
+        };
+
         Subscription::batch([
             self.documents
                 .subscription(|id| self.layout.is_shown(layout::Tab::Document(id)))
@@ -132,6 +137,7 @@ impl Application {
             self.uniforms.subscription().map(Message::Uniforms),
             folder,
             explorer,
+            palette,
             self.recent.subscription().map(Message::Recent),
             unload_warning,
             system_theme,

@@ -201,6 +201,16 @@ impl State {
         self.dispatch(Event::Editor(matcha_iced::Action::Redo), now, analyzer)
     }
 
+    /// Does `action` in the editor, unless it edits and the document is read-only.
+    pub fn run(
+        &mut self,
+        action: matcha_iced::Action,
+        now: Instant,
+        analyzer: &mut Analyzer,
+    ) -> Action<Instruction, Message> {
+        self.dispatch(Event::Editor(action), now, analyzer)
+    }
+
     /// Comments out the lines the selections touch, unless the document is read-only.
     pub fn comment(
         &mut self,
