@@ -36,7 +36,8 @@ impl Application {
         Task::batch([task.map(Message::Palette), list])
     }
 
-    /// Every action the user can take now, by its name.
+    /// Every action the user can take now: those picked here before, the last one first, and then
+    /// the others by name.
     pub(super) fn actions(&self) -> Vec<Entry> {
         let shortcut = |command| {
             let chords = self.settings.keybindings.chords(command);
@@ -121,7 +122,11 @@ impl Application {
             actions.push(entry("Add Time", String::new(), Pick::AddTime));
         }
 
-        actions.sort_by(|a, b| a.label.cmp(&b.label));
+        let used = self.recent.actions();
+        actions.sort_by_cached_key(|action| {
+            let place = used.iter().position(|used| *used == action.label);
+            (place.unwrap_or(used.len()), action.label.clone())
+        });
         actions
     }
 

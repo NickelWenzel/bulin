@@ -1,5 +1,5 @@
-//! The folders and projects the user opened last with their tabs, and the one to open again on the
-//! next start.
+//! The folders and projects the user opened last with their tabs, the one to open again on the next
+//! start, and the actions picked last.
 
 mod storage;
 
@@ -19,6 +19,9 @@ const VERSION: u32 = 1;
 
 /// How many folders are remembered, and how many projects.
 const LIMIT: usize = 10;
+
+/// How many actions are remembered.
+const ACTIONS: usize = 50;
 
 /// How long a change to the tabs may wait to be stored, so dragging a pane doesn't write on every
 /// move.
@@ -56,6 +59,8 @@ pub struct List {
     places: Vec<Place>,
     /// The tabs these places had.
     arrangements: Vec<Arranged>,
+    /// The names of the actions picked in the palette, the latest first.
+    actions: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -77,6 +82,8 @@ pub enum Change {
     #[cfg(any(test, target_arch = "wasm32"))]
     Listed(Vec<Place>),
     Cleared,
+    /// The user picked the action of this name.
+    Used(String),
 }
 
 #[derive(Debug, Clone)]
@@ -106,6 +113,8 @@ struct Stored {
     places: Vec<Value>,
     #[serde(default)]
     arrangements: Vec<Value>,
+    #[serde(default)]
+    actions: Vec<String>,
 }
 
 impl Place {
@@ -152,6 +161,11 @@ impl State {
     /// The latest first.
     pub fn places(&self) -> &[Place] {
         &self.list.places
+    }
+
+    /// The names of the actions picked last, the latest first.
+    pub fn actions(&self) -> &[String] {
+        &self.list.actions
     }
 
     /// The tabs `place` had when it was last open.
@@ -318,6 +332,11 @@ impl List {
                 self.open = self.open.as_ref().and_then(current).cloned();
             }
             Change::Cleared => self.places.clear(),
+            Change::Used(action) => {
+                self.actions.retain(|other| *other != action);
+                self.actions.insert(0, action);
+                self.actions.truncate(ACTIONS);
+            }
         }
         let known: Vec<_> = self.places.iter().chain(&self.open).collect();
         self.arrangements
@@ -336,6 +355,7 @@ impl List {
             arrangements: arrangements
                 .filter_map(|arranged| serde_json::to_value(arranged).ok())
                 .collect(),
+            actions: self.actions.clone(),
         })
         .expect("invariant: JSON values serialize")
     }
@@ -358,6 +378,7 @@ impl List {
                 .into_iter()
                 .filter_map(|arranged| serde_json::from_value(arranged).ok())
                 .collect(),
+            actions: stored.actions,
         })
     }
 }
@@ -478,6 +499,19 @@ mod tests {
 
         assert_eq!(labels(&read), labels(&list));
         assert!(read.open.unwrap().is_same(&project("/b.bulin")));
+    }
+
+    #[test]
+    fn the_latest_action_comes_first_and_only_once() {
+        let mut list = List::default();
+        let names = (0..ACTIONS).map(|number| number.to_string());
+        for name in names.chain(["7", "new"].map(str::to_owned)) {
+            list.apply(Change::Used(name));
+        }
+
+        let read = List::from_json(&list.to_json()).unwrap();
+        assert_eq!(read.actions[..3], ["new", "7", "49"]);
+        assert_eq!(read.actions.len(), ACTIONS);
     }
 
     #[test]
