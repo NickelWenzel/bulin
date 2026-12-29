@@ -1,6 +1,7 @@
 //! App-agnostic widgets for editing values.
 
 pub mod context;
+pub mod cycle;
 pub mod dialog;
 pub mod dock;
 pub mod icon;

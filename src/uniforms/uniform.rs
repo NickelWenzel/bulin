@@ -5,7 +5,7 @@ use iced::{Center, Color, Element, Fill, FillPortion, Theme, border};
 use num_traits::AsPrimitive;
 
 use super::editor::{self, Editor};
-use super::{ROW_HEIGHT, TYPING_ID, Typing};
+use super::{FIELD_ID, ROW_HEIGHT, TYPING_ID, Typing};
 use crate::control::{icon, outside, popover, scrub};
 use crate::core::color;
 use crate::core::uniform::{Type, Uniform};
@@ -185,7 +185,9 @@ where
                 .line_height(text::LineHeight::Absolute(ROW_HEIGHT.into()))
                 .padding([0, 6])
                 .style(theme::input(valid));
-            return outside::outside(input, super::Message::Submit).into();
+            return container(outside::outside(input, super::Message::Submit))
+                .id(FIELD_ID)
+                .into();
         }
 
         // The fields keep components the type can hold, so a refusal only keeps the old value.
