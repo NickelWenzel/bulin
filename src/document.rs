@@ -13,6 +13,7 @@ use crate::core;
 use crate::core::folder::{Path, same_text};
 use crate::file;
 use crate::settings::keymap;
+use crate::theme;
 
 use iced::widget::container;
 use iced::{Element, Task, widget};
@@ -64,6 +65,7 @@ fn wgsl_editor(source: &str, settings: &core::Settings) -> CodeEditor {
         .text_size(settings.editor.font_size)
         .find(settings.editor.find)
         .keymap(bindings(&settings.keybindings))
+        .style(theme::editor)
 }
 
 /// The editor's keymap for `keybindings`.
