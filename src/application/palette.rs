@@ -87,7 +87,7 @@ impl Application {
         // The menus don't offer these.
         for command in Command::ALL {
             let is_available = match command {
-                Command::FocusMenuBar => true,
+                Command::FocusMenuBar | Command::AddUniform => true,
                 Command::FocusExplorer => is_folder,
                 Command::AddComment | Command::RemoveComment => has_document_in_front,
                 Command::Undo | Command::Redo => false,
@@ -114,6 +114,8 @@ impl Application {
             };
             actions.push(entry(toggle, String::new(), Pick::ToggleTime));
             actions.push(entry("Reset Time", String::new(), Pick::ResetTime));
+        } else {
+            actions.push(entry("Add Time", String::new(), Pick::AddTime));
         }
 
         actions.sort_by(|a, b| a.label.cmp(&b.label));
@@ -190,6 +192,10 @@ impl Application {
                 let action = self.uniforms.reset_time();
                 self.uniforms_updated(action, now)
             }
+            Pick::AddTime => {
+                let action = self.uniforms.add_time();
+                self.uniforms_updated(action, now)
+            }
             Pick::Document(id) => {
                 self.documents.reveal(id);
                 self.focus_document()
@@ -206,6 +212,7 @@ impl Application {
                 Mode::Project(_) => Task::none(),
             },
         };
-        Task::batch([focus, task])
+        // What it opens may take the keys from the editor again.
+        focus.chain(task)
     }
 }

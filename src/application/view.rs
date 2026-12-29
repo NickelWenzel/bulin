@@ -4,6 +4,8 @@ use iced::{Center, Element, Fill, Theme, color};
 use super::*;
 use crate::control::icon::{self, icon};
 
+const PANEL_WIDTH: f32 = 600.0;
+
 impl Application {
     pub fn view(&self) -> Element<'_, Message> {
         let label = |tab| match tab {
@@ -104,13 +106,10 @@ impl Application {
                 state.view(&self.settings).map(Message::Settings),
                 Some(Message::CloseModal),
             ),
-            // The panes stay in sight behind it, where the user looks for something.
-            Modal::Palette(state) => {
-                let palette = container(opaque(state.view().map(Message::Palette)))
-                    .center_x(Fill)
-                    .height(Fill)
-                    .padding([4, 16]);
-                opaque(mouse_area(palette).on_press(Message::CloseModal))
+            Modal::Palette(state) => panel(state.view().map(Message::Palette)),
+            Modal::Candidate(state) => {
+                let has_time = self.uniforms.clock().is_some();
+                panel(state.view(has_time).map(Message::Candidate))
             }
         });
 
@@ -261,6 +260,19 @@ fn line<'a>(rule: rule::Rule<'a, Theme>) -> rule::Rule<'a, Theme> {
         color: theme.palette().background.strong.color,
         ..rule::default(theme)
     })
+}
+
+/// `content` at the top, which a click elsewhere closes. The panes stay in sight behind it.
+fn panel<'a>(content: Element<'a, Message>) -> Element<'a, Message> {
+    let panel = container(content)
+        .padding(6)
+        .width(Fill.max(PANEL_WIDTH))
+        .style(theme::dialog);
+    let area = container(opaque(panel))
+        .center_x(Fill)
+        .height(Fill)
+        .padding([4, 16]);
+    opaque(mouse_area(area).on_press(Message::CloseModal))
 }
 
 /// `content` over a dimmed backdrop that swallows input, sending `on_blur` when clicked if there

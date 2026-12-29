@@ -65,6 +65,8 @@ pub struct Application {
 enum Modal {
     Settings(settings::State),
     Palette(crate::palette::State),
+    /// Naming a new uniform.
+    Candidate(uniforms::candidate::State),
 }
 
 /// What the editor works on: a project, or a folder of files.
@@ -94,6 +96,7 @@ pub enum Message {
     Menu(menu::Message),
     Settings(settings::Message),
     Palette(crate::palette::Message),
+    Candidate(uniforms::candidate::Message),
     /// The files of the folder opened in this session, for the palette.
     FilesListed(u64, Result<Vec<core::folder::Path>, folder::Error>),
     FolderSettings {

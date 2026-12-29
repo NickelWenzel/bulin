@@ -892,7 +892,6 @@ fn editing_the_uniforms_or_the_clock_is_unsaved_and_ticking_is_not() {
         vec![set(0.7)],
         vec![set(0.7), set(0.5)],
         vec![uniforms::Message::Remove("radius".to_owned())],
-        vec![uniforms::Message::AddTime],
         vec![uniforms::Message::RemoveTime],
         vec![uniforms::Message::toggle_clock()],
         vec![uniforms::Message::reset_clock()],
@@ -1926,7 +1925,7 @@ fn a_project_shows_what_bulin_generates_read_only() {
 
     show(&mut driver, uniforms, "", "");
     let before = driver.content();
-    driver.update(Message::Uniforms(uniforms::Message::AddTime));
+    add_time(&mut driver);
     assert_ne!(driver.content(), before, "it follows the uniforms");
     assert!(!driver.document().is_dirty());
 
@@ -2482,7 +2481,7 @@ fn undo_from_the_menu_leaves_a_read_only_document_alone() {
     assert!(is_at(&driver, package));
     let before = driver.content();
     // bulin rewrites the open file, which the editor takes in as a change that can be undone.
-    driver.update(Message::Uniforms(uniforms::Message::AddTime));
+    add_time(&mut driver);
     driver.pump();
     let after = fs::read_to_string(dir.path().join(package)).unwrap();
     driver.changes(vec![changed(package, &after)]);
@@ -2764,7 +2763,7 @@ fn the_header_marks_unsaved_work() {
     let mut driver = Driver::new();
     assert!(!driver.app.is_dirty());
 
-    driver.update(Message::Uniforms(uniforms::Message::AddTime));
+    add_time(&mut driver);
     assert!(driver.app.is_dirty(), "a layout change dirties the project");
 
     let _ = dirty_project(&mut driver, &dir);
@@ -2839,7 +2838,7 @@ fn folder_exits_queue_settings_before_the_drain() {
         fs::write(dir.path().join(SETTINGS), settings.to_json()).unwrap();
         let mut driver = Driver::new();
         driver.enter(&dir);
-        driver.update(Message::Uniforms(uniforms::Message::AddTime));
+        add_time(&mut driver);
         driver.pump();
         driver.update(Message::Uniforms(uniforms::Message::set(
             "radius",
@@ -3941,6 +3940,12 @@ fn find_and_pick(driver: &mut Driver, text: &str) {
     driver.update(Message::Palette(palette::Message::Submitted));
 }
 
+/// Adds `time` through the palette.
+fn add_time(driver: &mut Driver) {
+    type_keys(driver, "f1");
+    find_and_pick(driver, ">add time");
+}
+
 /// The names of the actions the palette offers now.
 fn actions(driver: &Driver) -> Vec<String> {
     let actions = driver.app.actions();
@@ -4040,13 +4045,86 @@ fn actions_run_from_the_palette() {
 fn time_stops_and_restarts_from_the_palette() {
     let mut driver = Driver::new();
     assert!(!actions(&driver).contains(&"Pause Time".to_owned()));
-    driver.update(Message::Uniforms(uniforms::Message::AddTime));
+    add_time(&mut driver);
 
     type_keys(&mut driver, "f1");
     find_and_pick(&mut driver, ">pause time");
 
     assert!(!driver.app.uniforms.clock().unwrap().is_running());
     assert!(actions(&driver).contains(&"Start Time".to_owned()));
+}
+
+#[test]
+fn a_uniform_is_added_from_the_palette_and_from_the_tab() {
+    use uniforms::candidate;
+
+    let mut driver = Driver::new();
+    let names = |driver: &Driver| -> Vec<String> {
+        let uniforms = driver.app.uniforms.uniforms();
+        uniforms.iter().map(|it| it.name().to_owned()).collect()
+    };
+    let submit = |driver: &mut Driver, name: &str| {
+        assert!(matches!(driver.app.modal, Some(Modal::Candidate(_))));
+        for message in [
+            candidate::Message::NameChanged(name.to_owned()),
+            candidate::Message::Submit,
+        ] {
+            driver.update(Message::Candidate(message));
+        }
+    };
+
+    type_keys(&mut driver, "f1");
+    find_and_pick(&mut driver, ">add uniform");
+    let color = Type::Col3((0.5, 0.5, 0.5));
+    driver.update(Message::Candidate(candidate::Message::Selected(color)));
+    submit(&mut driver, "tint");
+    assert!(driver.app.modal.is_none());
+    assert!(driver.app.is_dirty());
+    let uniforms = driver.app.uniforms.uniforms();
+    assert_eq!(uniforms.iter().next().unwrap().value, color);
+
+    // A name that is taken stays for the user to correct.
+    driver.update(Message::Uniforms(uniforms::Message::New));
+    submit(&mut driver, "tint");
+    assert_eq!(names(&driver), ["tint"]);
+    submit(&mut driver, "radius");
+    assert!(driver.app.modal.is_none());
+    assert_eq!(names(&driver), ["tint", "radius"]);
+
+    assert_eq!(driver.app.uniforms.time(), None);
+    driver.update(Message::Uniforms(uniforms::Message::New));
+    driver.update(Message::Candidate(candidate::Message::AddTime));
+    assert!(driver.app.modal.is_none());
+    assert!(driver.app.uniforms.time().is_some());
+    assert!(!actions(&driver).contains(&"Add Time".to_owned()));
+
+    driver.update(Message::Uniforms(uniforms::Message::New));
+    driver.update(Message::Escape);
+    assert!(driver.app.modal.is_none());
+}
+
+#[test]
+fn the_find_bar_leaves_the_keys_to_a_panel_over_it() {
+    let mut driver = Driver::new();
+    let reaches_the_editor = |driver: &Driver, named: key::Named| {
+        press(
+            driver,
+            Key::Named(named),
+            Modifiers::empty(),
+            event::Status::Ignored,
+        )
+        .iter()
+        .any(|message| matches!(message, Message::Documents(_)))
+    };
+    for named in [key::Named::Tab, key::Named::Escape] {
+        assert!(reaches_the_editor(&driver, named));
+    }
+
+    driver.update(Message::Uniforms(uniforms::Message::New));
+
+    for named in [key::Named::Tab, key::Named::Escape] {
+        assert!(!reaches_the_editor(&driver, named));
+    }
 }
 
 #[test]

@@ -586,12 +586,17 @@ impl State {
         }
     }
 
-    /// What the editors listen to, for the documents `is_shown` says are on screen.
-    pub fn subscription(&self, is_shown: impl Fn(Id) -> bool) -> Subscription<Message> {
+    /// What the editors listen to, for the documents `is_shown` says are on screen. Only with
+    /// `takes_keys` do the keys of the find bar count.
+    pub fn subscription(
+        &self,
+        is_shown: impl Fn(Id) -> bool,
+        takes_keys: bool,
+    ) -> Subscription<Message> {
         let shown = self.open.iter().filter(|(id, _)| is_shown(**id));
         Subscription::batch(shown.map(|(id, document)| {
             document
-                .subscription(self.recent.last() == Some(id))
+                .subscription(takes_keys && self.recent.last() == Some(id))
                 .with(*id)
                 .map(|(id, message)| Message::Document(id, message))
         }))
