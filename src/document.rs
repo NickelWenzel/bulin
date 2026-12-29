@@ -1,4 +1,5 @@
 use iced::Subscription;
+use iced::advanced::widget::{operate, operation};
 use iced::time::Instant;
 use matcha_core::{DocId, Severity, Snapshot, TreeSitterDef};
 use matcha_iced::keymap::Keymap;
@@ -9,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::action::Action;
 use crate::analyzer::{Analyzer, Definition, Span};
+use crate::control::cycle::cycle;
 use crate::core;
 use crate::core::folder::{Path, same_text};
 use crate::file;
@@ -26,6 +28,8 @@ pub struct State {
     /// The file's path, shortened to fit a title.
     label: Option<String>,
     editor: CodeEditor,
+    /// The container of the editor and its find bar.
+    area: widget::Id,
     /// Whether the document is being saved, its dialog included.
     is_saving: bool,
     /// The text last loaded or saved, which storage holds, or `None` when the file is gone.
@@ -146,6 +150,7 @@ impl State {
             location,
             label,
             editor,
+            area: widget::Id::unique(),
             is_saving: false,
             base: Some(text.to_owned()),
             disk: Some(text.to_owned()),
@@ -353,6 +358,13 @@ impl State {
         analyzer: &mut Analyzer,
     ) -> Action<Instruction, Message> {
         match message {
+            // Wherever the focus is, matcha would move it to the next input of the window, which is
+            // often an editor, where the next Tab indents. This walks the find bar's inputs only.
+            Message::Editor(Event::CycleFocus { back }) => {
+                let cycle = operation::scope(self.area.clone(), cycle(self.widget.clone(), back));
+                // The bar looks up which of its inputs is focused after a press.
+                Action::task(operate(cycle).chain(Task::done(Message::Editor(Event::PointerDown))))
+            }
             Message::Editor(event) => self.dispatch(event, now, analyzer),
             Message::FileSaved(result) => {
                 self.is_saving = false;
@@ -511,6 +523,7 @@ impl State {
 
     pub fn view(&self) -> Element<'_, Message> {
         container(self.editor.view().map(Message::Editor))
+            .id(self.area.clone())
             .padding(10)
             .into()
     }

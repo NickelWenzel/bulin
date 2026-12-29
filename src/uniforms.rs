@@ -14,6 +14,7 @@ use iced::{Center, Element, Fill, Subscription, Task};
 
 use crate::action::Action;
 use crate::control::icon::{self, icon};
+use crate::control::reveal::reveal_part;
 use crate::core::uniform::Type;
 use crate::core::{Clock, Uniforms};
 use crate::theme;
@@ -26,6 +27,10 @@ const ROW_HEIGHT: f32 = theme::CONTROL;
 /// The text input of the component being typed. Only one exists at a time.
 const TYPING_ID: widget::Id = widget::Id::new("typing");
 
+/// The container of that input, and the list it is scrolled into view in.
+const FIELD_ID: widget::Id = widget::Id::new("typing field");
+const LIST_ID: widget::Id = widget::Id::new("uniforms");
+
 #[derive(Debug, Clone)]
 pub enum Message {
     Clock(clock::Message),
@@ -36,6 +41,14 @@ pub enum Message {
     TypingChanged(String),
     /// Applies the typed text when the component can hold it.
     Submit,
+    /// Tab was pressed while a component is typed.
+    Tabbed {
+        is_back: bool,
+    },
+    /// Applies the typed text and goes on to the next field, or to the one before.
+    Step {
+        is_back: bool,
+    },
     CancelTyping,
     /// Closes the open popover.
     Close,
@@ -106,29 +119,7 @@ impl State {
             Message::Uniform {
                 name,
                 message: uniform::Message::StartTyping(component),
-            } => {
-                let Some(uniform) = self.uniforms.iter().find(|uniform| uniform.name() == name)
-                else {
-                    return Action::none();
-                };
-                // The fields show rounded values, so the text starts from the stored one.
-                let value = uniform.value.components().0[component];
-                let text = match uniform.value {
-                    Type::Int(_) | Type::VecInt2(_) | Type::VecInt3(_) | Type::VecInt4(_) => {
-                        value.to_string()
-                    }
-                    _ => (value as f32).to_string(),
-                };
-                self.typing = Some(Typing {
-                    name,
-                    component,
-                    text,
-                });
-                Action::task(Task::batch([
-                    operation::focus(TYPING_ID),
-                    operation::select_all(TYPING_ID),
-                ]))
-            }
+            } => Action::task(self.type_into(name, component)),
             Message::Uniform {
                 name,
                 message: uniform::Message::Open,
@@ -169,30 +160,51 @@ impl State {
                 }
                 Action::none()
             }
-            Message::Submit => {
-                let Some(typing) = self.typing.take() else {
+            Message::Submit => Action {
+                instruction: self.submit(),
+                task: Task::none(),
+            },
+            // The field may have lost the focus, and what has it then takes the key.
+            Message::Tabbed { is_back } => {
+                Action::task(operation::is_focused(TYPING_ID).then(move |is_focused| {
+                    if is_focused {
+                        Task::done(Message::Step { is_back })
+                    } else {
+                        Task::none()
+                    }
+                }))
+            }
+            Message::Step { is_back } => {
+                let Some(typing) = &self.typing else {
                     return Action::none();
                 };
-                let Some(uniform) = self
+                let from = (typing.name.clone(), typing.component);
+                let instruction = self.submit();
+                // A refused text stays for the user to correct.
+                if self.typing.is_some() {
+                    return Action::none();
+                }
+                // Colors have no number fields.
+                let fields: Vec<_> = self
                     .uniforms
                     .iter()
-                    .find(|uniform| uniform.name() == typing.name)
-                else {
-                    return Action::none();
+                    .filter(|uniform| !matches!(uniform.value, Type::Col3(_) | Type::Col4(_)))
+                    .flat_map(|uniform| {
+                        let (_, count) = uniform.value.components();
+                        (0..count).map(|component| (uniform.name().to_owned(), component))
+                    })
+                    .collect();
+                let Some(place) = fields.iter().position(|field| *field == from) else {
+                    return Action {
+                        instruction,
+                        task: Task::none(),
+                    };
                 };
-                match typing.value(uniform.value) {
-                    Some(value) => {
-                        if self.uniforms.set(&typing.name, value) {
-                            Action::instruction(Instruction::Edited)
-                        } else {
-                            Action::none()
-                        }
-                    }
-                    // A refused text stays for the user to correct.
-                    None => {
-                        self.typing = Some(typing);
-                        Action::none()
-                    }
+                let step = if is_back { fields.len() - 1 } else { 1 };
+                let (name, component) = fields[(place + step) % fields.len()].clone();
+                Action {
+                    instruction,
+                    task: self.type_into(name, component),
                 }
             }
             Message::CancelTyping => {
@@ -225,6 +237,47 @@ impl State {
                 Action::instruction(Instruction::Layout)
             }
         }
+    }
+
+    /// Replaces the field of `component` of the uniform `name` with a focused text input.
+    fn type_into(&mut self, name: String, component: usize) -> Task<Message> {
+        let Some(uniform) = self.uniforms.iter().find(|uniform| uniform.name() == name) else {
+            return Task::none();
+        };
+        // The fields show rounded values, so the text starts from the stored one.
+        let value = uniform.value.components().0[component];
+        let text = match uniform.value {
+            Type::Int(_) | Type::VecInt2(_) | Type::VecInt3(_) | Type::VecInt4(_) => {
+                value.to_string()
+            }
+            _ => (value as f32).to_string(),
+        };
+        self.typing = Some(Typing {
+            name,
+            component,
+            text,
+        });
+        Task::batch([
+            operation::focus(TYPING_ID),
+            operation::select_all(TYPING_ID),
+            reveal_part(LIST_ID, FIELD_ID),
+        ])
+    }
+
+    /// Applies the typed text and stops typing, unless the component can't hold it.
+    fn submit(&mut self) -> Option<Instruction> {
+        let typing = self.typing.take()?;
+        let uniform = self
+            .uniforms
+            .iter()
+            .find(|uniform| uniform.name() == typing.name)?;
+        let Some(value) = typing.value(uniform.value) else {
+            self.typing = Some(typing);
+            return None;
+        };
+        self.uniforms
+            .set(&typing.name, value)
+            .then_some(Instruction::Edited)
     }
 
     /// Adds a uniform named `name`, unless the name can't be one or is taken.
@@ -304,6 +357,7 @@ impl State {
                 .spacing(4)
                 .padding(8),
         )
+        .id(LIST_ID)
         .spacing(0)
         .height(Fill)
         .into()
@@ -351,20 +405,27 @@ impl State {
         } else {
             Subscription::none()
         };
-        // The text input doesn't capture Escape, so it reaches this listener.
-        let escape = if self.typing.is_some() {
+        // The text input captures neither Escape nor Tab, so they reach this listener.
+        let keys = if self.typing.is_some() {
             keyboard::listen().filter_map(|event| match event {
                 keyboard::Event::KeyPressed {
                     key: keyboard::Key::Named(key::Named::Escape),
                     ..
                 } => Some(Message::CancelTyping),
+                keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(key::Named::Tab),
+                    modifiers,
+                    ..
+                } => Some(Message::Tabbed {
+                    is_back: modifiers.shift(),
+                }),
                 _ => None,
             })
         } else {
             Subscription::none()
         };
 
-        Subscription::batch([clock, escape])
+        Subscription::batch([clock, keys])
     }
 }
 
@@ -456,6 +517,35 @@ mod tests {
                 .instruction
                 .is_none()
         );
+    }
+
+    #[test]
+    fn tab_goes_through_the_number_fields_and_applies_them() {
+        let mut uniforms = Uniforms::default();
+        uniforms.add("offset", Type::VecFloat2((0.0, 0.0))).unwrap();
+        uniforms.add("tint", Type::Col3((0.0, 0.0, 0.0))).unwrap();
+        uniforms.add("count", Type::Int(3)).unwrap();
+        let mut state = State::new(uniforms, None);
+        let _ = state.type_into("offset".to_owned(), 0);
+        let _ = state.update(Message::TypingChanged("1.5".to_owned()));
+
+        let mut step = |is_back| {
+            let action = state.update(Message::Step { is_back });
+            let typing = state.typing.as_ref().unwrap();
+            let place = (typing.name.clone(), typing.component, typing.text.clone());
+            (place, action.instruction.is_some())
+        };
+        let field =
+            |name: &str, component, text: &str| (name.to_owned(), component, text.to_owned());
+
+        assert_eq!(step(false), (field("offset", 1, "0"), true));
+        assert_eq!(step(false).0, field("count", 0, "3"));
+        assert_eq!(step(false).0, field("offset", 0, "1.5"), "it goes around");
+        assert_eq!(step(true).0, field("count", 0, "3"));
+
+        let _ = state.update(Message::TypingChanged("many".to_owned()));
+        let _ = state.update(Message::Step { is_back: false });
+        assert_eq!(state.typing.unwrap().text, "many", "it is refused");
     }
 
     #[test]

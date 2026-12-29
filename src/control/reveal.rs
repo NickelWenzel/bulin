@@ -57,7 +57,7 @@ impl<T> Operation<T> for Reveal {
     }
 }
 
-/// Scrolls the horizontal scrollable `target` until the container `part` in it shows. It stays
+/// Scrolls the scrollable `target` until the container `part` in it shows. It stays
 /// where it is when that shows already.
 pub fn reveal_part<T: Send + 'static>(target: widget::Id, part: widget::Id) -> Task<T> {
     widget::operate(Find {
@@ -72,7 +72,7 @@ struct Find {
     target: widget::Id,
     part: widget::Id,
     /// Where the scrollable is and how far it is scrolled.
-    view: Option<(Rectangle, f32)>,
+    view: Option<(Rectangle, Vector)>,
     /// Where the part is, as if the scrollable weren't scrolled.
     found: Option<Rectangle>,
 }
@@ -97,7 +97,7 @@ impl<T: Send + 'static> Operation<T> for Find {
         _state: &mut dyn Scrollable,
     ) {
         if id == Some(&self.target) {
-            self.view = Some((bounds, translation.x));
+            self.view = Some((bounds, translation));
         }
     }
 
@@ -105,21 +105,22 @@ impl<T: Send + 'static> Operation<T> for Find {
         let (Some((view, scrolled)), Some(part)) = (self.view, self.found) else {
             return Outcome::None;
         };
-        let left = part.x - view.x;
-        let lowest = left + part.width - view.width;
-        let x = if scrolled > left {
-            left
-        } else if scrolled < lowest {
-            lowest
-        } else {
-            return Outcome::None;
+        let offset = |scrolled: f32, start: f32, length: f32, shown: f32| {
+            let lowest = start + length - shown;
+            if scrolled > start {
+                Some(start)
+            } else {
+                (scrolled < lowest).then_some(lowest)
+            }
         };
+        let x = offset(scrolled.x, part.x - view.x, part.width, view.width);
+        let y = offset(scrolled.y, part.y - view.y, part.height, view.height);
+        if x.is_none() && y.is_none() {
+            return Outcome::None;
+        }
         Outcome::Chain(Box::new(scrollable::scroll_to(
             self.target.clone(),
-            scrollable::AbsoluteOffset {
-                x: Some(x),
-                y: None,
-            },
+            scrollable::AbsoluteOffset { x, y },
             Animation::Instant,
         )))
     }
@@ -180,5 +181,34 @@ mod tests {
         assert_eq!(scrolled(200.0, 240.0), 200.0, "it shows already");
         assert_eq!(scrolled(200.0, 180.0), 180.0, "it is above");
         assert_eq!(scrolled(200.0, 300.0), 220.0, "it is below");
+    }
+
+    #[test]
+    fn a_part_is_scrolled_to_in_the_direction_it_is_hidden_in() {
+        let asks = |scrolled: Vector, part: Rectangle| {
+            let (list, field) = (widget::Id::new("list"), widget::Id::new("field"));
+            let mut find = Find {
+                target: list.clone(),
+                part: field.clone(),
+                view: None,
+                found: None,
+            };
+            let view = Rectangle::new(iced::Point::new(10.0, 10.0), Size::new(100.0, 100.0));
+            let find: &mut dyn Operation<()> = &mut find;
+            let content = Size::new(1000.0, 1000.0);
+            find.scrollable(Some(&list), view, content, scrolled, &mut Offset(0.0));
+            find.container(Some(&field), part, &view);
+            let Outcome::Chain(mut scroll) = find.finish() else {
+                return None;
+            };
+            let mut offset = Offset(scrolled.y);
+            scroll.scrollable(Some(&list), view, content, scrolled, &mut offset);
+            Some(offset.0)
+        };
+        let part = |y| Rectangle::new(iced::Point::new(10.0, y), Size::new(50.0, 20.0));
+
+        assert_eq!(asks(Vector::new(0.0, 0.0), part(40.0)), None);
+        assert_eq!(asks(Vector::new(0.0, 0.0), part(130.0)), Some(40.0));
+        assert_eq!(asks(Vector::new(0.0, 60.0), part(40.0)), Some(30.0));
     }
 }
