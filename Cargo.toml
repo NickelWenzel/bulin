@@ -121,3 +121,22 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# The web app while editing. wasm-bindgen's time grows with the number of functions, and optimized
+# dependencies have fewer.
+[profile.web-dev]
+inherits = "dev"
+debug = false
+# Two thirds of the file are function names. `CARGO_PROFILE_WEB_DEV_STRIP=debuginfo trunk serve`
+# brings them back into stack traces. A panic says where it happened either way.
+strip = true
+
+[profile.web-dev.package."*"]
+opt-level = "s"
+
+# The web app as shipped.
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
