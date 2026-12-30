@@ -3,6 +3,9 @@
 rustflags = ['--cfg', 'getrandom_backend="wasm_js"']
 
 [env]
+# kache compiles bulin whole, once or twice, each time a series of edits starts. This keeps every
+# build incremental. Without kache it does nothing.
+KACHE_PRESERVE_INCREMENTAL = "1"
 # tree-sitter-wesl 0.1.0's scanner.c calls sprintf in valids(), a logging-only
 # helper it never calls. tree-sitter-language's wasm libc shim has no sprintf,
 # so the implicit declaration is an error; clang drops the unused static helper,
