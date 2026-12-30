@@ -217,13 +217,12 @@ fn validate(program: &Program, wgsl: String) -> Result<Compiled, String> {
         None => text,
     };
 
-    // iced's `webgl` feature is what makes wgpu re-export naga on wasm.
-    let module = wgpu::naga::front::wgsl::parse_str(&wgsl)
+    let module = naga::front::wgsl::parse_str(&wgsl)
         .map_err(|error| located(program.unmangle(error.message())))?;
     // A device created without optional features validates with the default capabilities.
-    wgpu::naga::valid::Validator::new(
-        wgpu::naga::valid::ValidationFlags::all(),
-        wgpu::naga::valid::Capabilities::default(),
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::default(),
     )
     .validate(&module)
     .map_err(|error| {
@@ -437,9 +436,14 @@ mod tests {
     }
 
     #[test]
+    fn shaders_are_checked_by_the_naga_wgpu_uses() {
+        let _: fn(naga::Module) -> iced::wgpu::naga::Module = |module| module;
+    }
+
+    #[test]
     fn every_name_a_uniform_can_take_runs_on_the_gpu() {
         let uniforms = Uniforms::default();
-        for word in iced::wgpu::naga::keywords::wgsl::RESERVED {
+        for word in naga::keywords::wgsl::RESERVED {
             assert!(uniforms.check(word).is_err(), "`{word}` must be refused");
         }
 
