@@ -10,6 +10,10 @@
 </head>
 
 <body style="height: 100%; margin: 0">
+    <!-- Behind the canvas: the first frame covers it, and without WebGPU there is none. -->
+    <p style="position: absolute; inset: 0; z-index: -1; margin: auto; height: 3em; text-align: center; font-family: sans-serif">
+        Loading. If this text stays, WebGPU is missing. It needs a supporting browser, and HTTPS or localhost.
+    </p>
     <link data-trunk rel="rust" href="Cargo.toml" data-bin="bulin" data-cargo-profile-dev="web-dev"
         data-cargo-profile-release="web" data-wasm-opt="z" />
     <!-- The wgsl-analyzer language server (web/fetch-wgsl-analyzer.sh). -->
