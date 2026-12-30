@@ -55,6 +55,10 @@ num-traits = "0.2.19"
 thiserror = { workspace = true }
 tracing = "0.1"
 
+# getrandom is only here for its `wasm_js` feature, which no code names.
+[package.metadata.cargo-shear]
+ignored = ["getrandom"]
+
 [features]
 # iced's metrics of every frame, opened with F12.
 debug = ["iced/debug"]
