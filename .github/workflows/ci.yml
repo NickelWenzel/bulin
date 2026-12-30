@@ -89,3 +89,9 @@ jobs:
         run: |
           cargo tree --target wasm32-unknown-unknown -e normal --prefix none > tree.txt
           ! grep -E '^(wgpu-core|wgpu-hal) ' tree.txt
+
+      # The preview needs wgpu, and matcha leaves the renderer to the app.
+      - name: No software renderer
+        run: |
+          cargo tree --target all -e normal --prefix none > tree.txt
+          ! grep '^iced_tiny_skia ' tree.txt

@@ -31,10 +31,10 @@ iced = { version = "0.15.0-dev", default-features = false, features = [
     "web-colors",
     "wgpu",
 ] }
-matcha-core = { git = "https://github.com/NickelWenzel/matcha.git", rev = "94cc61e5e06d1ac84144aa6c964807d2abf4cfcf", default-features = false, features = [
+matcha-core = { git = "https://github.com/NickelWenzel/matcha.git", rev = "47adf8e84be4588fd3ecff43e1529be45c8599ef", default-features = false, features = [
     "tree-sitter",
 ] }
-matcha-iced = { git = "https://github.com/NickelWenzel/matcha.git", rev = "94cc61e5e06d1ac84144aa6c964807d2abf4cfcf", default-features = false, features = [
+matcha-iced = { git = "https://github.com/NickelWenzel/matcha.git", rev = "47adf8e84be4588fd3ecff43e1529be45c8599ef", default-features = false, features = [
     "tree-sitter",
     "lsp",
     "minimap",
