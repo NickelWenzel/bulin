@@ -46,6 +46,9 @@ mundy = { version = "0.2.3", default-features = false, features = [
     "async-io",
     "color-scheme",
 ] }
+# Checks every shader before the GPU gets it. wgpu re-exports it, but on the web only for WebGL.
+# It must stay at the version wgpu uses: a test in src/viewer.rs doesn't compile otherwise.
+naga = { version = "29.0.4", default-features = false, features = ["wgsl-in"] }
 percent-encoding = "2.3"
 serde = { workspace = true }
 serde_json = { workspace = true }

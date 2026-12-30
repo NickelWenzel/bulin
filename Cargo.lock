@@ -484,6 +484,7 @@ dependencies = [
  "matcha-core",
  "matcha-iced",
  "mundy",
+ "naga 29.0.4",
  "notify-debouncer-full",
  "num-traits",
  "paths",
