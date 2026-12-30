@@ -586,7 +586,6 @@ dependencies = [
  "dirs",
  "getrandom 0.4.3",
  "iced",
- "iced_palace",
  "iced_runtime",
  "idb",
  "js-sys",
@@ -595,7 +594,6 @@ dependencies = [
  "mundy",
  "notify-debouncer-full",
  "num-traits",
- "once_cell",
  "paths",
  "percent-encoding",
  "rayon",
@@ -1955,16 +1953,6 @@ dependencies = [
  "raw-window-handle",
  "rustc-hash 2.1.3",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "iced_palace"
-version = "0.15.0-dev"
-source = "git+https://github.com/hecrj/iced_palace.git#63cb7d8a0520648ba5c80e2a26cdb14acc212f7f"
-dependencies = [
- "iced_core",
- "iced_widget",
- "num-traits",
 ]
 
 [[package]]
