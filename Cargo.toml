@@ -47,7 +47,6 @@ mundy = { version = "0.2.3", default-features = false, features = [
     "color-scheme",
 ] }
 percent-encoding = "2.3"
-rfd = "0.17.2"
 serde = { workspace = true }
 serde_json = { workspace = true }
 num-traits = "0.2.19"
@@ -64,6 +63,7 @@ iced = { version = "0.15.0-dev", default-features = false, features = [
     "wayland",
     "x11",
 ] }
+rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
 tracing-subscriber = "0.3"
 tokio = { version = "1.54.1", default-features = false, features = ["fs", "rt"] }
 notify-debouncer-full = "0.7.0"
@@ -85,9 +85,9 @@ console_error_panic_hook = "0.1"
 console_log = "1.0"
 wasm-bindgen = "0.2.108"
 wasm-bindgen-futures = "0.4.58"
-idb = "0.6.5"
+idb = { version = "0.6.5", default-features = false, features = ["futures"] }
 # Imports check a picked file's size before reading it, through the `web_sys::File`.
-rfd = { version = "0.17.2", features = ["file-handle-inner"] }
+rfd = { version = "0.17.2", default-features = false, features = ["file-handle-inner"] }
 js-sys = "0.3.85"
 web-sys = { version = "0.3.85", features = [
     "BeforeUnloadEvent",
