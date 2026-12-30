@@ -36,7 +36,6 @@ iced = { version = "0.15.0-dev", default-features = false, features = [
     "canvas",
     "fira-sans",
 ] }
-iced_palace = "0.15.0-dev"
 matcha-core = { git = "https://github.com/NickelWenzel/matcha.git", rev = "94cc61e5e06d1ac84144aa6c964807d2abf4cfcf", default-features = false, features = [
     "tree-sitter",
 ] }
@@ -51,7 +50,6 @@ mundy = { version = "0.2.3", default-features = false, features = [
     "async-io",
     "color-scheme",
 ] }
-once_cell = "1.21"
 percent-encoding = "2.3"
 rfd = "0.17.2"
 serde = { workspace = true }
@@ -112,7 +110,6 @@ tracing = { version = "0.1", features = ["log"] }
 iced = { git = "https://github.com/iced-rs/iced.git", rev = "10e9b995eb5af74dbac08ed62b01971fe7e495b2" }
 iced_core = { git = "https://github.com/iced-rs/iced.git", rev = "10e9b995eb5af74dbac08ed62b01971fe7e495b2" }
 iced_widget = { git = "https://github.com/iced-rs/iced.git", rev = "10e9b995eb5af74dbac08ed62b01971fe7e495b2" }
-iced_palace = { git = "https://github.com/hecrj/iced_palace.git" }
 
 # Backtraces keep file and line for bulin's own code, and the names of all functions. For a
 # debugger, `CARGO_PROFILE_DEV_DEBUG=full` brings the variables back.
