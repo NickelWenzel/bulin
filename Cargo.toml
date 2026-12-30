@@ -140,3 +140,7 @@ inherits = "release"
 opt-level = "z"
 lto = true
 codegen-units = 1
+
+# A third smaller. A backtrace then has no function names, but a panic still says where it happened.
+[profile.release]
+strip = true
