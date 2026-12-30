@@ -236,8 +236,6 @@ impl Application {
     pub fn settings() -> iced::Settings {
         iced::Settings {
             text_size: theme::BODY.into(),
-            // The preview needs wgpu. iced's software renderer would draw everything but the preview.
-            backend: iced::Backend::Hardware(iced::backend::Api::Best),
             ..iced::Settings::default()
         }
     }
