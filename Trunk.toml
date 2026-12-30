@@ -7,8 +7,11 @@ stage = "pre_build"
 command = "sh"
 command_arguments = ["web/fetch-wgsl-analyzer.sh"]
 
+# Only what an edit touches, or notes and docs would reload the page too. Restart `trunk serve` after
+# `cargo update`, and when Git or an editor has replaced Cargo.toml or index.html: that ends the watch
+# on a file listed by name.
 [watch]
-ignore = ["web/vendor"]
+watch = ["core", "src", "web", "Cargo.toml", "index.html"]
 
 # The analyzer worker needs SharedArrayBuffer, which only a cross-origin isolated page gets.
 # Any other host must send the same two headers (docs/web.md).
