@@ -1,8 +1,15 @@
 # Web build
 
 ```sh
-trunk serve
+trunk serve              # while editing
+trunk build --release    # the page to ship, in dist/
 ```
+
+`index.html` picks a profile from `Cargo.toml` for each: `web-dev` rebuilds fast, `web` is small.
+
+Trunk downloads a `wasm-bindgen` that takes two to three times as long as one compiled on your
+machine. `cargo install wasm-bindgen-cli --version 0.2.108 --locked` saves 4 to 5 s per rebuild.
+Its version must be the one in `Cargo.lock`, or Trunk quietly uses its download.
 
 ## Language server
 

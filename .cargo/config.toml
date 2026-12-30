@@ -1,6 +1,10 @@
 # It's recommended to set the flag on a per-target basis:
 [target.wasm32-unknown-unknown]
-rustflags = ['--cfg', 'getrandom_backend="wasm_js"']
+rustflags = [
+    '--cfg', 'getrandom_backend="wasm_js"',
+    # Stripping would also remove the list of wasm features in use, which wasm-bindgen reads.
+    '-Clink-arg=--keep-section=target_features',
+]
 
 [env]
 # kache compiles bulin whole, once or twice, each time a series of edits starts. This keeps every
