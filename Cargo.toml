@@ -113,3 +113,11 @@ iced = { git = "https://github.com/iced-rs/iced.git", rev = "10e9b995eb5af74dbac
 iced_core = { git = "https://github.com/iced-rs/iced.git", rev = "10e9b995eb5af74dbac08ed62b01971fe7e495b2" }
 iced_widget = { git = "https://github.com/iced-rs/iced.git", rev = "10e9b995eb5af74dbac08ed62b01971fe7e495b2" }
 iced_palace = { git = "https://github.com/hecrj/iced_palace.git" }
+
+# Backtraces keep file and line for bulin's own code, and the names of all functions. For a
+# debugger, `CARGO_PROFILE_DEV_DEBUG=full` brings the variables back.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
