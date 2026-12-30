@@ -11,6 +11,12 @@ Trunk downloads a `wasm-bindgen` that takes two to three times as long as one co
 machine. `cargo install wasm-bindgen-cli --version 0.2.108 --locked` saves 4 to 5 s per rebuild.
 Its version must be the one in `Cargo.lock`, or Trunk quietly uses its download.
 
+- **Browsers.** bulin draws with WebGPU, which needs a supporting browser, and HTTPS or localhost.
+  Elsewhere the page only shows a line of text. With `--features webgl` it also draws in browsers
+  without WebGPU. In Safari 26 the page stays black with and without that feature, because of
+  [a bug in WebKit](https://github.com/gfx-rs/wgpu/issues/10460).
+- **Size.** The wasm file has 8.2 MB, and 2.3 MB with brotli, so let the server compress it.
+
 ## Language server
 
 On the web, the shader editor's language features come from
