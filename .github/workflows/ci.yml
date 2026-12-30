@@ -21,14 +21,23 @@ jobs:
         include:
           - target: native
             target_flag: ""
+            feature: debug
           - target: wasm32-unknown-unknown
             target_flag: "--target wasm32-unknown-unknown"
+            feature: webgl
           - mode: debug
             mode_flag: ""
             test_flag: ""
           - mode: release
             mode_flag: "--release"
             test_flag: "--release"
+          # The profiles Trunk uses.
+          - target: wasm32-unknown-unknown
+            mode: debug
+            mode_flag: "--profile web-dev"
+          - target: wasm32-unknown-unknown
+            mode: release
+            mode_flag: "--profile web"
 
     steps:
       - uses: hecrj/setup-rust-action@v2
@@ -48,6 +57,10 @@ jobs:
 
       - name: Build ${{ matrix.mode }} for ${{ matrix.target }}
         run: cargo build ${{ matrix.mode_flag }} ${{ matrix.target_flag }}
+
+      - name: Check the ${{ matrix.feature }} feature for ${{ matrix.target }}
+        if: matrix.mode == 'debug'
+        run: cargo check ${{ matrix.target_flag }} --features ${{ matrix.feature }}
 
       - name: Run tests ${{ matrix.mode }} for ${{ matrix.target }}
         if: matrix.target == 'native'
